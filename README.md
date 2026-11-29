@@ -17,6 +17,16 @@ System-wide **motion blur for Windows**: your mouse pointer, app windows you dra
 
 Windows SmartScreen may warn because the app isn't code-signed. Choose **More info → Run anyway**, or build it yourself from source (below).
 
+## macOS (beta)
+
+A cursor-only version for macOS 13 or later (Apple Silicon and Intel) is available as a **beta** on the [Releases page](../../releases): download `MotionBlurCursor-macOS.zip` from the newest **Pre-release**.
+
+1. Unzip it and move **Motion Blur Cursor.app** to your **Applications** folder.
+2. Open it. macOS will block it the first time because the app isn't notarised by Apple: go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to "Motion Blur Cursor".
+3. A cursor icon appears in the menu bar: **Pause**, **Edit Settings…**, **Reload Settings**, **Open at Login**, **Quit**.
+
+Settings live in `~/Library/Application Support/MotionBlurCursor/settings.ini`. With `Auto=1` (default) the blur length and prediction are picked from your display's refresh rate (60 Hz, 120 Hz ProMotion, …); just adjust `Strength`. No special permissions are needed.
+
 ## Tray menu
 
 Right-click the tray icon: **Pause / Resume**, **Edit settings**, **Reload settings**, **Exit**.
