@@ -4,6 +4,12 @@
 
 Website: **https://amith-john.github.io/motion-blur-cursor/** · Download: **[Windows](../../releases/latest)** · **[macOS (beta)](../../releases)**
 
+<p align="center">
+  <img src="docs/screenshots/settings.png" alt="Blurr settings window" width="640">
+  &nbsp;
+  <img src="docs/screenshots/menu.png" alt="Blurr tray menu" width="210">
+</p>
+
 - **Frame-blend blur**, not a cursor trail: the smear covers only the last ~25 ms of movement and disappears the moment you stop.
 - **Uses your real cursor** (any scheme, size or shape).
 - **Dragged windows and items** get the same smear, clipped so the window itself stays sharp.

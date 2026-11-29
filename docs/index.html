@@ -12,8 +12,8 @@
 <meta property="og:title" content="Blurr: motion blur for your mouse cursor on Windows & macOS">
 <meta property="og:description" content="Free app that adds a smooth motion-blur smear to your cursor, dragged windows and files.">
 <meta property="og:url" content="https://amith-john.github.io/motion-blur-cursor/">
-<meta property="og:image" content="https://amith-john.github.io/motion-blur-cursor/icon.png">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://amith-john.github.io/motion-blur-cursor/screenshots/settings.png">
+<meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -50,6 +50,11 @@
   h2 { margin: 44px 0 12px; font-size: 24px; }
   ol { padding-left: 22px; } li { margin: 6px 0; }
   code { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-size: 0.9em; }
+  .shots { display: grid; grid-template-columns: 3fr 1fr; gap: 16px; align-items: start; margin: 0 0 40px; }
+  .shots figure { margin: 0; }
+  .shots img { width: 100%; height: auto; display: block; border-radius: 12px; border: 1px solid var(--line); background: #18181c; }
+  .shots figcaption { color: var(--muted); font-size: 14px; margin-top: 8px; }
+  @media (max-width: 640px) { .shots { grid-template-columns: 1fr; } .shot-side img { max-width: 260px; } }
   footer { margin-top: 48px; color: var(--muted); font-size: 14px; }
   a { color: var(--accent); }
 </style>
@@ -65,6 +70,12 @@
     <a class="btn" href="https://github.com/Amith-John/motion-blur-cursor/releases/latest">Download for Windows</a>
     <a class="btn alt" href="https://github.com/Amith-John/motion-blur-cursor/releases">Download for macOS (beta)</a>
     <a class="btn alt" href="https://github.com/Amith-John/motion-blur-cursor">Source on GitHub</a>
+  </div>
+
+  <h2>See it before you install</h2>
+  <div class="shots">
+    <figure class="shot-main"><img src="screenshots/settings.png" alt="Blurr settings window: refresh rate picker, cursor and window blur switches, launch at startup, and trail sliders" loading="lazy"><figcaption>Settings window: pick your refresh rate, switch cursor or window blur on and off, and fine-tune the trail.</figcaption></figure>
+    <figure class="shot-side"><img src="screenshots/menu.png" alt="Blurr tray menu with pause, cursor blur and window blur switches, settings and exit" loading="lazy"><figcaption>Tray menu: right-click the tray icon for quick switches.</figcaption></figure>
   </div>
 
   <div class="grid">

@@ -1,4 +1,4 @@
-﻿// Blurr (motion blur cursor) - tray menu and settings window (Windows 11 style, dark, custom drawn).
+// Blurr (motion blur cursor) - tray menu and settings window (Windows 11 style, dark, custom drawn).
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -71,6 +71,14 @@ static class Theme
     public static void DrawCentered(Graphics g, string s, Font f, Color c, Rectangle r)
     {
         TextRenderer.DrawText(g, s, f, r, c, TF | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    }
+    // Icon-font glyphs: greyscale anti-aliasing (ClearType adds colour fringes to thin icon strokes)
+    public static void DrawGlyph(Graphics g, string s, Font f, Color c, int x, int y)
+    {
+        var old = g.TextRenderingHint;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        using (var b = new SolidBrush(c)) g.DrawString(s, f, b, x, y, StringFormat.GenericTypographic);
+        g.TextRenderingHint = old;
     }
     public static int Measure(string s, Font f) { return TextRenderer.MeasureText(s, f, Size.Empty, TF).Width; }
 
@@ -363,7 +371,7 @@ class TrayMenu : Form
             if (i == hover) Theme.Fill(g, Theme.MenuHover, r, Theme.P(5));
             string glyph = it.Glyph ?? (App.Paused ? "" : "");
             int ty = r.Y + (r.Height - font.Height) / 2;
-            Theme.Draw(g, glyph, icon, Theme.Text, r.X + Theme.P(12), r.Y + (r.Height - icon.Height) / 2 + Theme.P(1));
+            Theme.DrawGlyph(g, glyph, icon, Theme.Text, r.X + Theme.P(12), r.Y + (r.Height - icon.Height) / 2 + Theme.P(1));
             Theme.Draw(g, it.Label(), font, Theme.Text, r.X + Theme.P(44), ty);
             if (it.Toggle != null) MiniSwitch(g, it.Toggle(), new RectangleF(r.Right - Theme.P(48), r.Y + (r.Height - Theme.P(18)) / 2f, Theme.P(36), Theme.P(18)));
         }
@@ -844,13 +852,13 @@ class SettingsForm : Form
             if (c.R.Height <= Theme.P(80))
             {
                 // single-setting row card
-                Theme.Draw(g, c.Glyph, glyphFont, tc, gx, c.R.Y + (c.R.Height - glyphFont.Height) / 2 + Theme.P(1));
+                Theme.DrawGlyph(g, c.Glyph, glyphFont, tc, gx, c.R.Y + (c.R.Height - glyphFont.Height) / 2 + Theme.P(1));
                 Theme.Draw(g, c.Title, rowTitle, tc, tx, c.R.Y + Theme.P(15));
                 Theme.Draw(g, c.Desc, rowDesc, sc, tx, c.R.Y + Theme.P(38));
             }
             else
             {
-                Theme.Draw(g, c.Glyph, glyphFont, tc, gx, c.R.Y + Theme.P(19));
+                Theme.DrawGlyph(g, c.Glyph, glyphFont, tc, gx, c.R.Y + Theme.P(19));
                 Theme.Draw(g, c.Title, cardTitle, tc, tx, c.R.Y + Theme.P(15));
                 string desc = c == hzCard ? HzDesc() : c.Desc;
                 var lines = desc.Split('\n');
