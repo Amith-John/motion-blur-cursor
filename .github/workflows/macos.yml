@@ -1,0 +1,47 @@
+name: macOS build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build universal app (Apple Silicon + Intel)
+        working-directory: macos
+        run: |
+          set -e
+          swiftc -O -target arm64-apple-macos13 -o mbc-arm64 MotionBlurCursor.swift
+          swiftc -O -target x86_64-apple-macos13 -o mbc-x86_64 MotionBlurCursor.swift
+          APP="build/Motion Blur Cursor.app"
+          mkdir -p "$APP/Contents/MacOS"
+          lipo -create mbc-arm64 mbc-x86_64 -output "$APP/Contents/MacOS/MotionBlurCursor"
+          cp Info.plist "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          (cd build && ditto -c -k --keepParent "Motion Blur Cursor.app" ../../MotionBlurCursor-macOS.zip)
+          lipo -info "$APP/Contents/MacOS/MotionBlurCursor"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotionBlurCursor-macOS
+          path: MotionBlurCursor-macOS.zip
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            PRE=""
+            case "$TAG" in *-*) PRE="--prerelease";; esac
+            gh release create "$TAG" $PRE --title "Motion Blur Cursor $TAG" --notes "Build of $TAG."
+          fi
+          gh release upload "$TAG" MotionBlurCursor-macOS.zip --clobber
