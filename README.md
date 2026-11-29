@@ -1,0 +1,60 @@
+# Motion Blur Cursor
+
+System-wide **motion blur for Windows**: your mouse pointer, app windows you drag, and dragged files/icons get a soft smear while they move — the look you get when high-refresh footage is blended down to a lower frame rate.
+
+- **Frame-blend blur**, not a cursor trail: the smear covers only the last ~25 ms of movement and disappears the moment you stop.
+- **Uses your real cursor** (any scheme, size or shape).
+- **Dragged windows and items** get the same smear, clipped so the window itself stays sharp.
+- **Starts right at the cursor tip**: it predicts a few milliseconds ahead to cancel the display delay overlays normally have.
+- **Light**: ~0.2% CPU when the mouse is still, pauses in fullscreen apps and games.
+- Single small `.exe`, no installer, no admin rights.
+
+## Download & run
+
+1. Download `MotionBlurCursor.zip` from the [latest release](../../releases/latest) and unzip it anywhere (for example `%LOCALAPPDATA%\MotionBlurCursor`).
+2. Run `MotionBlurCursor.exe`. A tray icon appears near the clock.
+3. Optional: to start it with Windows, press `Win + R`, type `shell:startup`, and put a shortcut to the `.exe` in that folder.
+
+Windows SmartScreen may warn because the app isn't code-signed. Choose **More info → Run anyway**, or build it yourself from source (below).
+
+## Tray menu
+
+Right-click the tray icon: **Pause / Resume**, **Edit settings**, **Reload settings**, **Exit**.
+
+## Settings (`settings.ini`, created next to the exe)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `Mode` | `cursor` | `cursor` = smear of your pointer, `circle` = round dots |
+| `ShutterMs` | `25` | Blur length. 17 ≈ one 60 fps frame (subtle), 33 ≈ 30 fps (stronger) |
+| `Strength` | `45` | How visible the cursor smear is (10–90 %) |
+| `Count` | `20` | Copies used to draw the smear (more = smoother) |
+| `LeadMs` | `6` | Predict ahead to close the gap at the cursor. Raise if there's a gap, lower if the smear pokes out in front |
+| `WindowBlur` | `1` | Smear for dragged windows and items (1/0) |
+| `WindowShutterMs` | `17` | Blur length for windows |
+| `WindowStrength` | `25` | How visible the window smear is |
+| `WindowCopies` | `8` | Copies used for the window smear |
+| `WindowLeadMs` | `4` | Predict ahead for windows |
+| `PauseInFullscreen` | `1` | Turn the effect off while a fullscreen app/game is in front |
+
+Save the file, then choose **Reload settings** from the tray menu.
+
+## Build from source
+
+Needs only Windows (uses the C# compiler that ships with .NET Framework 4.x):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+The exe is written to `dist\MotionBlurCursor.exe`.
+
+## How it works
+
+- **Cursor:** a ring buffer records the pointer position every display frame. Each frame, copies of the current cursor image are placed along the path from the last `ShutterMs`, each as a tiny click-through layered window with equal low opacity, so they merge into one smear. Opacity adapts to how many copies overlap at the current speed.
+- **Windows / items:** a WinEvent hook detects window drags (`EVENT_SYSTEM_MOVESIZESTART`) and drag images (`SysDragImage`). Live DWM thumbnails of the window are placed along its recent path, just below it in z-order, and clipped with a window region so they never draw under the real window.
+- Frames are paced with `DwmFlush`, so it runs at your display's refresh rate and sleeps when nothing moves.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
