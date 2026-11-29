@@ -1,4 +1,4 @@
-// Motion Blur Cursor for macOS: a frame-blend motion blur for the mouse pointer.
+// Blurr for macOS (motion blur cursor): a frame-blend motion blur for the mouse pointer.
 // Copies of the current cursor are drawn along the path it travelled during the last
 // "shutter" interval, all equally faint, so together they read as one soft smear.
 // Lives in the menu bar; settings in ~/Library/Application Support/MotionBlurCursor/settings.ini
@@ -23,7 +23,7 @@ struct Settings {
     static var file: URL { dir.appendingPathComponent("settings.ini") }
 
     static let template = """
-    ; Motion Blur Cursor settings. Save, then choose "Reload Settings" from the menu bar icon.
+    ; Blurr settings. Save, then choose "Reload Settings" from the menu bar icon.
     ;
     ; Auto=1 picks ShutterMs, Count and LeadMs from your display's refresh rate.
     ; Set Auto=0 to use your own values below.
@@ -312,13 +312,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Menu
 
+    // Soft rounded pointer, drawn as a template image so macOS tints it for light/dark menu bars.
+    static func menuBarIcon() -> NSImage {
+        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { r in
+            let s: CGFloat = 13.5
+            let ox = r.midX - s * 0.52, oy = r.midY - s * 0.50
+            let u: [(CGFloat, CGFloat)] = [(0.10, 0.06), (0.30, 0.94), (0.46, 0.60), (0.94, 0.52)]
+            let p = NSBezierPath()
+            for (i, pt) in u.enumerated() {
+                let q = NSPoint(x: ox + pt.0 * s, y: oy + pt.1 * s)
+                if i == 0 { p.move(to: q) } else { p.line(to: q) }
+            }
+            p.close()
+            p.lineJoinStyle = .round
+            p.lineWidth = s * 0.13
+            NSColor.black.setFill(); NSColor.black.setStroke()
+            p.fill(); p.stroke()
+            return true
+        }
+        img.isTemplate = true
+        img.accessibilityDescription = "Blurr"
+        return img
+    }
+
     func setupMenu() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let b = statusItem.button {
-            b.image = NSImage(systemSymbolName: "cursorarrow.motionlines", accessibilityDescription: "Motion Blur Cursor")
+            b.image = Self.menuBarIcon()
         }
         let menu = NSMenu()
-        menu.addItem(withTitle: "Motion Blur Cursor", action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(withTitle: "Blurr", action: nil, keyEquivalent: "").isEnabled = false
         menu.addItem(.separator())
         pauseItem = menu.addItem(withTitle: "Pause", action: #selector(togglePause), keyEquivalent: "p")
         menu.addItem(withTitle: "Edit Settings…", action: #selector(editSettings), keyEquivalent: ",")

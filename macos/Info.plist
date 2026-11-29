@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Motion Blur Cursor</string>
+    <string>Blurr</string>
     <key>CFBundleDisplayName</key>
-    <string>Motion Blur Cursor</string>
+    <string>Blurr</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.amith-john.motionblurcursor</string>
     <key>CFBundleExecutable</key>
@@ -15,9 +15,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.0</string>
+    <string>1.2.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>

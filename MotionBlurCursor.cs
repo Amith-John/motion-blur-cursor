@@ -100,6 +100,44 @@ class Settings
     public int WindowStrength = 25;
     public int LeadMs = 6;             // predict ahead to cancel display delay (closes the gap at the cursor)
     public int WindowLeadMs = 4;
+    public bool CursorBlur = true;     // smear behind the mouse pointer
+    public int MinSpeed = 600;         // px/s (at 100% scaling) below which the cursor smear stays off
+    public int WindowMinSpeed = 400;   // same for dragged windows / items
+
+    // 0 below the threshold, fading to 1 by 1.5x the threshold (no popping).
+    public static double SpeedFade(double pxPerSec, int min)
+    {
+        if (min <= 0) return 1;
+        return Math.Max(0, Math.Min(1, (pxPerSec - min) / (min * 0.5)));
+    }
+    public static readonly double DpiScale = Math.Max(1, N.GetDpiForSystem()) / 96.0;
+    public int RefreshHz = 240;        // preset the timing values were taken from (0 = custom)
+
+    // Tuned timing per display refresh rate: ShutterMs, Count, LeadMs, WindowShutterMs, WindowLeadMs
+    public static readonly int[] PresetHz = { 60, 120, 144, 165, 240 };
+    static readonly int[][] PresetVals = {
+        new[] { 33, 12, 20, 33, 16 }, new[] { 30, 16, 12, 25, 8 }, new[] { 25, 16, 10, 20, 7 },
+        new[] { 25, 16, 9, 18, 6 },   new[] { 25, 20, 6, 17, 4 } };
+
+    public void ApplyPreset(int hz)
+    {
+        int i = Array.IndexOf(PresetHz, hz); if (i < 0) return;
+        var v = PresetVals[i];
+        ShutterMs = v[0]; Count = v[1]; LeadMs = v[2]; WindowShutterMs = v[3]; WindowLeadMs = v[4]; RefreshHz = hz;
+    }
+
+    // Which preset the current timing values match (0 if none / custom).
+    public int MatchingPreset()
+    {
+        for (int i = 0; i < PresetHz.Length; i++)
+        {
+            var v = PresetVals[i];
+            if (ShutterMs == v[0] && Count == v[1] && LeadMs == v[2] && WindowShutterMs == v[3] && WindowLeadMs == v[4]) return PresetHz[i];
+        }
+        return 0;
+    }
+
+    public Settings Clone() { return (Settings)MemberwiseClone(); }
 
     // Opacity of each copy so that N stacked copies add up to the requested total strength.
     public static byte PerCopyAlpha(int strengthPct, int n)
@@ -138,6 +176,10 @@ class Settings
                 case "windowstrength": if (n > 0) s.WindowStrength = Math.Min(n, 95); break;
                 case "leadms": if (n >= 0) s.LeadMs = Math.Min(n, 20); break;
                 case "windowleadms": if (n >= 0) s.WindowLeadMs = Math.Min(n, 20); break;
+                case "cursorblur": s.CursorBlur = v != "0" && v.ToLowerInvariant() != "false"; break;
+                case "refreshhz": s.RefreshHz = n; break;
+                case "minspeed": if (n >= 0) s.MinSpeed = Math.Min(n, 5000); break;
+                case "windowminspeed": if (n >= 0) s.WindowMinSpeed = Math.Min(n, 5000); break;
             }
         }
         return s;
@@ -146,14 +188,18 @@ class Settings
     public void Save(string path)
     {
         File.WriteAllText(path,
-            "; Motion Blur Cursor settings. Save this file, then choose \"Reload settings\" from the tray icon.\r\n" +
+            "; Blurr settings. Easiest: use the Settings window (click the tray icon).\r\n" +
+            "; If you edit this file by hand, save it, then choose \"Reload settings\" from the tray icon.\r\n" +
             "; Works like high-refresh footage blended down to a lower frame rate: everything that moved\r\n" +
             "; during the last ShutterMs is smeared into one soft blur.\r\n" +
+            "\r\n; Display refresh rate the timing below was tuned for (60/120/144/165/240, 0 = custom)\r\nRefreshHz=" + RefreshHz + "\r\n" +
             "\r\n; --- Cursor ---\r\n" +
+            "; On/off (1/0)\r\nCursorBlur=" + (CursorBlur ? 1 : 0) + "\r\n" +
             "; cursor = smear of your real pointer, circle = round dots\r\nMode=" + Mode + "\r\n" +
             "; Blur length: 17 = one 60 fps frame (subtle), 33 = one 30 fps frame (stronger)\r\nShutterMs=" + ShutterMs + "\r\n" +
             "; How visible the smear is, 10-90 %\r\nStrength=" + Strength + "\r\n" +
             "; Copies used to draw the smear (more = smoother)\r\nCount=" + Count + "\r\n" +
+            "; Only blur above this speed in px/s (slow moves stay sharp). 0 = always\r\nMinSpeed=" + MinSpeed + "\r\n" +
             "; Circle mode only: size in px at 100% scaling, and colour\r\nSize=" + Size + "\r\nColor=" + Color + "\r\n" +
             "; Hide the effect while a fullscreen app or game is in front (1/0)\r\nPauseInFullscreen=" + (PauseInFullscreen ? 1 : 0) + "\r\n" +
             "\r\n; --- Dragged app windows and dragged items (files, icons) ---\r\n" +
@@ -161,6 +207,7 @@ class Settings
             "; Blur length in ms (17 = 60 fps frame)\r\nWindowShutterMs=" + WindowShutterMs + "\r\n" +
             "; How visible the smear is, 10-90 %\r\nWindowStrength=" + WindowStrength + "\r\n" +
             "; Copies used to draw the smear\r\nWindowCopies=" + WindowCopies + "\r\n" +
+            "; Only blur above this speed in px/s. 0 = always\r\nWindowMinSpeed=" + WindowMinSpeed + "\r\n" +
             "\r\n; --- Gap fix ---\r\n" +
             "; Predict ahead (ms) so the smear starts right at the cursor. Raise if there's still a gap,\r\n" +
             "; lower if the smear pokes out in front of the cursor. 0 = off.\r\nLeadMs=" + LeadMs + "\r\nWindowLeadMs=" + WindowLeadMs + "\r\n");
@@ -254,6 +301,17 @@ class WindowTrail
             double delay = i * (double)S.WindowShutterMs / wins.Length - S.WindowLeadMs, tx, ty;
             Sample(now - delay, out tx, out ty);
             x[i] = tx; y[i] = ty;
+        }
+        if (wins.Length > 1)
+        {
+            double sx = x[0] - x[wins.Length - 1], sy = y[0] - y[wins.Length - 1];
+            double spanMs = S.WindowShutterMs * (wins.Length - 1.0) / wins.Length;
+            double speed = Math.Sqrt(sx * sx + sy * sy) / Math.Max(1, spanMs) * 1000 / Settings.DpiScale;
+            double fade = Settings.SpeedFade(speed, S.WindowMinSpeed);
+            copyA = fade <= 0 ? (byte)0 : (byte)Math.Max(1, Math.Round(copyA * fade));
+        }
+        for (int i = 0; i < wins.Length; i++)
+        {
             double dx = x[i] - r.L, dy = y[i] - r.T, dist = Math.Sqrt(dx * dx + dy * dy);
             byte a = (off || dist < 1.0) ? (byte)0 : copyA;
             if (a > 0) any = true;
@@ -433,8 +491,9 @@ class Renderer
 
             if (S.PauseInFullscreen && now - lastFsCheck > 250) { fullscreen = IsFullscreenForeground(); lastFsCheck = now; }
             bool off = Paused || (S.PauseInFullscreen && fullscreen);
+            bool cursorOff = off || !S.CursorBlur;
 
-            if (S.Mode == "cursor" && !off) RefreshCursorBitmap();
+            if (S.Mode == "cursor" && !cursorOff) RefreshCursorBitmap();
 
             // Frame blend: copies sit exactly where the pointer was during the last ShutterMs,
             // evenly spaced in time and equally faint, so together they read as one soft smear.
@@ -452,11 +511,16 @@ class Renderer
             double spacing = nCopies > 1 ? spread / (nCopies - 1) : 1;
             double overlap = spacing > 0.01 ? Math.Max(1, Math.Min(nCopies, bmpW * 0.6 / spacing)) : nCopies;
             byte copyA = Settings.PerCopyAlpha(S.Strength, (int)Math.Round(overlap));
+            // Slow movement stays sharp: fade the smear in only above MinSpeed.
+            double spanMs = nCopies > 1 ? S.ShutterMs * (nCopies - 1.0) / nCopies : 1;
+            double speed = spread / Math.Max(1, spanMs) * 1000 / Settings.DpiScale;
+            double fade = Settings.SpeedFade(speed, S.MinSpeed);
+            copyA = fade <= 0 ? (byte)0 : (byte)Math.Max(1, Math.Round(copyA * fade));
 
             for (int i = 0; i < nCopies; i++)
             {
                 double dx = px[i] - p.X, dy = py[i] - p.Y, dist = Math.Sqrt(dx * dx + dy * dy);
-                byte a = (off || dist < 1.0) ? (byte)0 : copyA;
+                byte a = (cursorOff || dist < 1.0) ? (byte)0 : copyA;
                 if (a == 0 && curAlpha[i] == 0) continue;
                 curAlpha[i] = a;
                 if (a > 0) anyVisible = true;
@@ -603,33 +667,7 @@ static class Program
             t.Start();
 
             Application.EnableVisualStyles();
-            var icon = MakeIcon();
-            var tray = new NotifyIcon { Icon = icon, Text = "Motion Blur Cursor", Visible = true };
-            var menu = new ContextMenuStrip();
-            var pause = new ToolStripMenuItem("Pause");
-            pause.Click += (s, e) => { r.Paused = !r.Paused; pause.Text = r.Paused ? "Resume" : "Pause"; };
-            menu.Items.Add(pause);
-            menu.Items.Add("Edit settings", null, (s, e) => System.Diagnostics.Process.Start("notepad.exe", "\"" + settingsPath + "\""));
-            menu.Items.Add("Reload settings", null, (s, e) => r.ReloadRequested = true);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Exit", null, (s, e) => { r.Running = false; tray.Visible = false; t.Join(500); Application.Exit(); });
-            tray.ContextMenuStrip = menu;
-            Application.Run();
-            tray.Dispose();
+            App.Run(r, t, settingsPath);
         }
-    }
-
-    static Icon MakeIcon()
-    {
-        var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(System.Drawing.Color.Transparent);
-            for (int i = 0; i < 4; i++)
-                using (var b = new SolidBrush(System.Drawing.Color.FromArgb(70 + i * 60, 255, 255, 255)))
-                    g.FillEllipse(b, 2 + i * 6, 10, 12, 12);
-        }
-        return Icon.FromHandle(bmp.GetHicon());
     }
 }

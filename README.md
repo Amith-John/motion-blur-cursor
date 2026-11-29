@@ -1,6 +1,6 @@
-# Motion Blur Cursor: mouse cursor motion blur for Windows 11 & macOS
+# Blurr: mouse cursor motion blur for Windows 11 & macOS
 
-**Free, open-source app that adds motion blur to your mouse cursor** on Windows 10/11 and macOS. Your mouse pointer, app windows you drag, and dragged files/icons get a soft smear while they move. It's the look you get when high-refresh-rate footage (240 Hz / 144 Hz / 120 Hz) is blended down to 60 fps, the "cursor motion blur" you see in YouTube videos and edits.
+**Blurr is a free, open-source motion blur cursor app** that adds motion blur to your mouse cursor on Windows 10/11 and macOS. Your mouse pointer, app windows you drag, and dragged files/icons get a soft smear while they move. It's the look you get when high-refresh-rate footage (240 Hz / 144 Hz / 120 Hz) is blended down to 60 fps, the "cursor motion blur" you see in YouTube videos and edits.
 
 Website: **https://amith-john.github.io/motion-blur-cursor/** · Download: **[Windows](../../releases/latest)** · **[macOS (beta)](../../releases)**
 
@@ -13,27 +13,34 @@ Website: **https://amith-john.github.io/motion-blur-cursor/** · Download: **[Wi
 
 ## Download & run
 
-1. Download `MotionBlurCursor.zip` from the [latest release](../../releases/latest) and unzip it anywhere (for example `%LOCALAPPDATA%\MotionBlurCursor`).
-2. Run `MotionBlurCursor.exe`. A tray icon appears near the clock.
-3. Optional: to start it with Windows, press `Win + R`, type `shell:startup`, and put a shortcut to the `.exe` in that folder.
+1. Download `Blurr.zip` from the [latest release](../../releases/latest) and unzip it anywhere (for example `%LOCALAPPDATA%\Blurr`).
+2. Run `Blurr.exe`. A tray icon appears near the clock.
+3. To start it with Windows, turn on **Launch at startup** in the Settings window (click the tray icon).
 
 Windows SmartScreen may warn because the app isn't code-signed. Choose **More info → Run anyway**, or build it yourself from source (below).
 
 ## macOS (beta)
 
-A cursor-only version for macOS 13 or later (Apple Silicon and Intel) is available as a **beta** on the [Releases page](../../releases): download `MotionBlurCursor-macOS.zip` from the newest **Pre-release**.
+A cursor-only version for macOS 13 or later (Apple Silicon and Intel) is available as a **beta** on the [Releases page](../../releases): download `Blurr-macOS.zip` from the newest **Pre-release**.
 
-1. Unzip it and move **Motion Blur Cursor.app** to your **Applications** folder.
-2. Open it. macOS will block it the first time because the app isn't notarised by Apple: go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to "Motion Blur Cursor".
+1. Unzip it and move **Blurr.app** to your **Applications** folder.
+2. Open it. macOS will block it the first time because the app isn't notarised by Apple: go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to "Blurr".
 3. A cursor icon appears in the menu bar: **Pause**, **Edit Settings…**, **Reload Settings**, **Open at Login**, **Quit**.
 
 Settings live in `~/Library/Application Support/MotionBlurCursor/settings.ini`. With `Auto=1` (default) the blur length and prediction are picked from your display's refresh rate (60 Hz, 120 Hz ProMotion, …); just adjust `Strength`. No special permissions are needed.
 
-## Tray menu
+## Tray menu & settings window
 
-Right-click the tray icon: **Pause / Resume**, **Edit settings**, **Reload settings**, **Exit**.
+- **Right-click** the tray icon: **Pause / Resume**, quick **Cursor blur** / **Window blur** switches, **Settings**, **Exit**.
+- **Left-click** the tray icon to open the **Settings window**:
+  - **Display refresh rate**: pick 60 / 120 / 144 / 165 / 240 Hz to load tuned blur timing.
+  - Separate switches for **cursor blur** and **window & item blur**, plus **Launch at startup** and **Pause in fullscreen**.
+  - Sliders for each trail: **Strength**, **Blur length**, **Min. speed** (slow moves stay sharp), **Smoothness**, and **Gap fix**.
+  - Every change applies instantly.
 
-## Settings (`settings.ini`, created next to the exe)
+## Settings file (`settings.ini`, created next to the exe)
+
+Everything below can be changed in the Settings window. The file is only needed if you prefer editing by hand.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -48,6 +55,10 @@ Right-click the tray icon: **Pause / Resume**, **Edit settings**, **Reload setti
 | `WindowCopies` | `8` | Copies used for the window smear |
 | `WindowLeadMs` | `4` | Predict ahead for windows |
 | `PauseInFullscreen` | `1` | Turn the effect off while a fullscreen app/game is in front |
+| `CursorBlur` | `1` | Cursor smear on/off |
+| `MinSpeed` | `600` | Only blur the cursor above this speed (px/s), so slow moves stay sharp. 0 = always |
+| `WindowMinSpeed` | `400` | Same for dragged windows and items |
+| `RefreshHz` | `240` | Refresh-rate preset the timing came from (set by the Settings window) |
 
 Save the file, then choose **Reload settings** from the tray menu.
 
@@ -77,7 +88,7 @@ Needs only Windows (uses the C# compiler that ships with .NET Framework 4.x):
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-The exe is written to `dist\MotionBlurCursor.exe`.
+The exe is written to `dist\Blurr.exe`.
 
 ## How it works
 
@@ -91,12 +102,13 @@ These are known and on the list. They'll be fixed in a future version:
 
 - [ ] **Smear looks slightly rotated when moving in circles.** During circular movement, the trail leans a little to the right of the actual path.
 - [ ] **"Shake to locate" (macOS) / enlarged cursor looks bad.** When the cursor grows while you shake the mouse, the trail doesn't follow the size change cleanly.
-- [ ] **Better icons.** A nicer app icon and menu bar / tray icon.
-- [ ] **Refresh-rate picker.** A menu option to choose your display's refresh rate instead of editing `settings.ini`:
-  - Windows: **60 Hz / 120 Hz / 240 Hz**
-  - macOS: **60 Hz / 120 Hz**
-- [ ] **Settings app / clickable settings window.** A proper settings UI with sliders and toggles (strength, blur length, refresh rate, window blur…) that apply live, instead of opening a text file. Windows and macOS.
-- [ ] **Separate on/off switches for cursor blur and window blur.** Turn either one off without the other, right from the tray / menu bar.
+- [x] **Better icons.** New app icon and tray / menu bar icon.
+- [x] **Refresh-rate picker (Windows).** 60 / 120 / 144 / 165 / 240 Hz in the Settings window.
+- [ ] **Refresh-rate picker (macOS).** 60 Hz / 120 Hz.
+- [x] **Settings window (Windows).** Sliders and toggles that apply live, instead of a text file.
+- [ ] **Settings window (macOS).**
+- [x] **Separate on/off switches for cursor blur and window blur (Windows).** In the tray menu and Settings window.
+- [x] **No blur at slow speeds (Windows).** `Min. speed` slider; the smear fades in only above it.
 - [ ] **Donations.** A way to support the project (e.g. a Sponsor / donate button on GitHub and in the app).
 - [ ] **macOS: "Edit Settings…" doesn't open anything.** Will be replaced by the settings window above.
 
