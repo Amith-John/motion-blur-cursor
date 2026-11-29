@@ -95,6 +95,8 @@ These are known and on the list. They'll be fixed in a future version:
 - [ ] **Refresh-rate picker.** A menu option to choose your display's refresh rate instead of editing `settings.ini`:
   - Windows: **60 Hz / 120 Hz / 240 Hz**
   - macOS: **60 Hz / 120 Hz**
+- [ ] **Clickable settings window.** A proper settings window with sliders and toggles (strength, blur length, refresh rate, window blur…) that apply live, instead of opening a text file. Windows and macOS.
+- [ ] **macOS: "Edit Settings…" doesn't open anything.** Will be replaced by the settings window above.
 
 Found something else? Open an [issue](../../issues).
 
