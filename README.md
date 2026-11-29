@@ -39,6 +39,24 @@ Right-click the tray icon: **Pause / Resume**, **Edit settings**, **Reload setti
 
 Save the file, then choose **Reload settings** from the tray menu.
 
+## Match the settings to your refresh rate
+
+> **The defaults were tuned on a 240 Hz display.** On a different refresh rate, use the matching row below as a starting point, then adjust `Strength` to taste.
+
+The overlay redraws once per display frame, so on a lower refresh rate each copy has to cover a longer step (`ShutterMs`), and the screen delay the smear has to make up for is longer (`LeadMs` ≈ 1.5 frames).
+
+| Your display | `ShutterMs` | `Count` | `LeadMs` | `WindowShutterMs` | `WindowLeadMs` |
+|---|---|---|---|---|---|
+| **240 Hz** (defaults) | 25 | 20 | 6 | 17 | 4 |
+| 144–165 Hz | 25 | 16 | 10 | 20 | 7 |
+| 120 Hz | 30 | 16 | 12 | 25 | 8 |
+| 60 Hz | 33 | 12 | 20 | 33 | 16 |
+
+- **Gap between the cursor and the smear?** Raise `LeadMs` (and `WindowLeadMs` for windows).
+- **Smear pokes out in front of the cursor when you stop?** Lower `LeadMs`.
+- **Too strong or too faint?** Change `Strength` / `WindowStrength` (around 25 = subtle, 45 = clear, 65 = bold).
+- Not sure of your refresh rate? **Settings → System → Display → Advanced display → Choose a refresh rate.**
+
 ## Build from source
 
 Needs only Windows (uses the C# compiler that ships with .NET Framework 4.x):
