@@ -102,11 +102,6 @@ These are known and on the list. They'll be fixed in a future version:
 
 Found something else? Open an [issue](../../issues).
 
-## Contributors
-
-- [Amith-John](https://github.com/Amith-John)
-- [Claude](https://claude.ai)
-
 ## License
 
 MIT — see [LICENSE](LICENSE).
