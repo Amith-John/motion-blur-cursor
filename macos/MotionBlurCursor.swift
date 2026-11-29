@@ -66,12 +66,13 @@ struct Settings {
             }
         }
         if s.auto {
-            // Same table as the Windows README (lead ~1.5 frames of display delay).
+            // macOS draws overlays about one frame behind the cursor (less than Windows),
+            // so the prediction is ~1 frame here.
             switch refreshHz {
-            case 200...: s.shutterMs = 25; s.count = 20; s.leadMs = 6
-            case 140..<200: s.shutterMs = 25; s.count = 16; s.leadMs = 10
-            case 100..<140: s.shutterMs = 30; s.count = 16; s.leadMs = 12
-            default: s.shutterMs = 33; s.count = 12; s.leadMs = 20
+            case 200...: s.shutterMs = 25; s.count = 20; s.leadMs = 4
+            case 140..<200: s.shutterMs = 25; s.count = 16; s.leadMs = 6
+            case 100..<140: s.shutterMs = 30; s.count = 16; s.leadMs = 8
+            default: s.shutterMs = 33; s.count = 12; s.leadMs = 14
             }
         }
         return s
@@ -129,6 +130,14 @@ struct History {
 
 // MARK: - Overlay (one transparent, click-through window per screen)
 
+/// A window macOS is not allowed to move (by default it pushes windows below the menu bar,
+/// which would shift every copy of the cursor).
+final class PinnedWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 final class Overlay {
     let window: NSWindow
     let screen: NSScreen
@@ -136,7 +145,7 @@ final class Overlay {
 
     init(screen: NSScreen, copies: Int) {
         self.screen = screen
-        window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window = PinnedWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
@@ -277,7 +286,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CATransaction.setDisableActions(true)
         anyVisible = false
         for o in overlays {
-            let f = o.screen.frame
+            // Where the overlay really is (not where we asked it to be), so copies line up exactly.
+            let f = o.window.frame
             for (i, l) in o.layers.enumerated() where i < n {
                 let q = pts[i]
                 let dist = hypot(Double(q.x - p.x), Double(q.y - p.y))
