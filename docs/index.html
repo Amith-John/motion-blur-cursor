@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Motion Blur Cursor: Mouse Cursor Motion Blur for Windows 11 &amp; macOS (Free)</title>
+<meta name="description" content="Free, open-source app that adds motion blur to your mouse cursor on Windows 10/11 and macOS. Smooth frame-blend smear for the cursor, dragged windows and files, like 240 Hz footage blended to 60 fps.">
+<meta name="keywords" content="cursor motion blur, mouse motion blur, motion blur cursor, mouse trail, cursor trail, windows 11 customization, macos cursor, cursor effect, 240hz, frame blending">
+<link rel="canonical" href="https://amith-john.github.io/motion-blur-cursor/">
+<link rel="icon" href="icon.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Motion Blur Cursor: motion blur for your mouse on Windows & macOS">
+<meta property="og:description" content="Free app that adds a smooth motion-blur smear to your cursor, dragged windows and files.">
+<meta property="og:url" content="https://amith-john.github.io/motion-blur-cursor/">
+<meta property="og:image" content="https://amith-john.github.io/motion-blur-cursor/icon.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Motion Blur Cursor",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "Windows 10, Windows 11, macOS 13+",
+  "description": "Adds motion blur to the mouse cursor, dragged windows and dragged items on Windows, and to the cursor on macOS.",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "license": "https://opensource.org/licenses/MIT",
+  "url": "https://amith-john.github.io/motion-blur-cursor/",
+  "downloadUrl": "https://github.com/Amith-John/motion-blur-cursor/releases",
+  "image": "https://amith-john.github.io/motion-blur-cursor/icon.png"
+}
+</script>
+<style>
+  :root { --bg: #0e1017; --card: #171a24; --text: #e9ebf2; --muted: #9aa0b2; --accent: #8fb4ff; --line: #262a37; }
+  @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --bg: #f6f7fa; --card: #ffffff; --text: #14161d; --muted: #5a6072; --accent: #2f62d6; --line: #e3e6ee; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 -apple-system, "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 56px 16px 72px; }
+  header { display: flex; gap: 20px; align-items: center; }
+  header img { width: 96px; height: 96px; }
+  h1 { font-size: clamp(28px, 5vw, 42px); line-height: 1.15; margin: 0; }
+  .lead { color: var(--muted); font-size: 19px; margin: 18px 0 28px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 40px; }
+  .btn { display: inline-block; padding: 12px 20px; border-radius: 10px; background: var(--accent); color: #0b0d14; font-weight: 600; text-decoration: none; }
+  .btn.alt { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+  .card h3 { margin: 0 0 6px; font-size: 17px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  h2 { margin: 44px 0 12px; font-size: 24px; }
+  ol { padding-left: 22px; } li { margin: 6px 0; }
+  code { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-size: 0.9em; }
+  footer { margin-top: 48px; color: var(--muted); font-size: 14px; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.png" alt="Motion Blur Cursor icon">
+    <h1>Motion Blur Cursor</h1>
+  </header>
+  <p class="lead">A free, open-source app that adds <strong>motion blur to your mouse cursor</strong> on Windows 10/11 and macOS. While you move, the pointer, and on Windows also dragged windows and files, leave a soft smear, like 240&nbsp;Hz footage blended down to 60&nbsp;fps.</p>
+  <div class="buttons">
+    <a class="btn" href="https://github.com/Amith-John/motion-blur-cursor/releases/latest">Download for Windows</a>
+    <a class="btn alt" href="https://github.com/Amith-John/motion-blur-cursor/releases">Download for macOS (beta)</a>
+    <a class="btn alt" href="https://github.com/Amith-John/motion-blur-cursor">Source on GitHub</a>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h3>Real motion blur, not a trail</h3><p>Copies of your cursor are blended along the last few milliseconds of movement, so it reads as one smooth smear that disappears as soon as you stop.</p></div>
+    <div class="card"><h3>Starts at the cursor tip</h3><p>It predicts a few milliseconds ahead to cancel display delay, so there's no gap between the pointer and the blur.</p></div>
+    <div class="card"><h3>Windows &amp; files too (Windows)</h3><p>Dragged app windows and dragged files/icons get the same blur, with the window itself kept sharp.</p></div>
+    <div class="card"><h3>Light &amp; simple</h3><p>A tiny single app with a tray / menu bar icon. About 0.2% CPU when idle, and it pauses in fullscreen games.</p></div>
+  </div>
+
+  <h2>Install on Windows</h2>
+  <ol>
+    <li>Download <code>MotionBlurCursor.zip</code> from the <a href="https://github.com/Amith-John/motion-blur-cursor/releases/latest">latest release</a> and unzip it.</li>
+    <li>Run <code>MotionBlurCursor.exe</code>. If SmartScreen warns, choose <em>More info → Run anyway</em>.</li>
+    <li>Tune it from the tray icon → <em>Edit settings</em>. Defaults are for 240&nbsp;Hz; the <a href="https://github.com/Amith-John/motion-blur-cursor#match-the-settings-to-your-refresh-rate">README</a> has values for 60, 120 and 144&nbsp;Hz.</li>
+  </ol>
+
+  <h2>Install on macOS (beta)</h2>
+  <ol>
+    <li>Download <code>MotionBlurCursor-macOS.zip</code> from the newest pre-release on the <a href="https://github.com/Amith-John/motion-blur-cursor/releases">Releases page</a>.</li>
+    <li>Move <em>Motion Blur Cursor.app</em> to Applications and open it. The first time, go to <em>System Settings → Privacy &amp; Security → Open Anyway</em>.</li>
+    <li>Use the menu bar icon for settings and <em>Open at Login</em>.</li>
+  </ol>
+
+  <footer>MIT licensed · <a href="https://github.com/Amith-John/motion-blur-cursor/issues">Report an issue</a></footer>
+</main>
+</body>
+</html>

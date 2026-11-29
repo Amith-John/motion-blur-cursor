@@ -1,6 +1,8 @@
-# Motion Blur Cursor
+# Motion Blur Cursor: mouse cursor motion blur for Windows 11 & macOS
 
-System-wide **motion blur for Windows**: your mouse pointer, app windows you drag, and dragged files/icons get a soft smear while they move — the look you get when high-refresh footage is blended down to a lower frame rate.
+**Free, open-source app that adds motion blur to your mouse cursor** on Windows 10/11 and macOS. Your mouse pointer, app windows you drag, and dragged files/icons get a soft smear while they move. It's the look you get when high-refresh-rate footage (240 Hz / 144 Hz / 120 Hz) is blended down to 60 fps, the "cursor motion blur" you see in YouTube videos and edits.
+
+Website: **https://amith-john.github.io/motion-blur-cursor/** · Download: **[Windows](../../releases/latest)** · **[macOS (beta)](../../releases)**
 
 - **Frame-blend blur**, not a cursor trail: the smear covers only the last ~25 ms of movement and disappears the moment you stop.
 - **Uses your real cursor** (any scheme, size or shape).
@@ -82,6 +84,19 @@ The exe is written to `dist\MotionBlurCursor.exe`.
 - **Cursor:** a ring buffer records the pointer position every display frame. Each frame, copies of the current cursor image are placed along the path from the last `ShutterMs`, each as a tiny click-through layered window with equal low opacity, so they merge into one smear. Opacity adapts to how many copies overlap at the current speed.
 - **Windows / items:** a WinEvent hook detects window drags (`EVENT_SYSTEM_MOVESIZESTART`) and drag images (`SysDragImage`). Live DWM thumbnails of the window are placed along its recent path, just below it in z-order, and clipped with a window region so they never draw under the real window.
 - Frames are paced with `DwmFlush`, so it runs at your display's refresh rate and sleeps when nothing moves.
+
+## Known issues & planned
+
+These are known and on the list. They'll be fixed in a future version:
+
+- [ ] **Smear looks slightly rotated when moving in circles.** During circular movement, the trail leans a little to the right of the actual path.
+- [ ] **"Shake to locate" (macOS) / enlarged cursor looks bad.** When the cursor grows while you shake the mouse, the trail doesn't follow the size change cleanly.
+- [ ] **Better icons.** A nicer app icon and menu bar / tray icon.
+- [ ] **Refresh-rate picker.** A menu option to choose your display's refresh rate instead of editing `settings.ini`:
+  - Windows: **60 Hz / 120 Hz / 240 Hz**
+  - macOS: **60 Hz / 120 Hz**
+
+Found something else? Open an [issue](../../issues).
 
 ## License
 
