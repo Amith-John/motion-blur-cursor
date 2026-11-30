@@ -1,6 +1,6 @@
 # Blurr: mouse cursor motion blur for Windows 11 & macOS
 
-**Blurr is a free, open-source motion blur cursor app** that adds motion blur to your mouse cursor on Windows 10/11 and macOS. Your mouse pointer, app windows you drag, and dragged files/icons get a soft smear while they move. It's the look you get when high-refresh-rate footage (240 Hz / 144 Hz / 120 Hz) is blended down to 60 fps, the "cursor motion blur" you see in YouTube videos and edits.
+**Blurr is a free, open-source motion blur cursor app** that adds motion blur to your mouse cursor on Windows 10/11 and macOS. Your mouse pointer and the app windows you drag get a soft smear while they move. It's the look you get when high-refresh-rate footage (240 Hz / 144 Hz / 120 Hz) is blended down to 60 fps, the "cursor motion blur" you see in YouTube videos and edits.
 
 Website: **https://amith-john.github.io/motion-blur-cursor/** · Download: **[Windows](../../releases/latest)** · **[macOS (beta)](../../releases)**
 
@@ -12,7 +12,7 @@ Website: **https://amith-john.github.io/motion-blur-cursor/** · Download: **[Wi
 
 - **Frame-blend blur**, not a cursor trail: the smear covers only the last ~25 ms of movement and disappears the moment you stop.
 - **Uses your real cursor** (any scheme, size or shape).
-- **Dragged windows and items** get the same smear, clipped so the window itself stays sharp.
+- **Dragged windows** get the same smear behind them; the window itself stays sharp.
 - **Starts right at the cursor tip**: it predicts a few milliseconds ahead to cancel the display delay overlays normally have.
 - **Light**: ~0.2% CPU when the mouse is still, pauses in fullscreen apps and games.
 - Single small `.exe`, no installer, no admin rights.
@@ -39,10 +39,11 @@ Settings live in `~/Library/Application Support/MotionBlurCursor/settings.ini`. 
 
 - **Right-click** the tray icon: **Pause / Resume**, quick **Cursor blur** / **Window blur** switches, **Settings**, **Exit**.
 - **Left-click** the tray icon to open the **Settings window**:
-  - **Display refresh rate**: pick 60 / 120 / 144 / 165 / 240 Hz to load tuned blur timing.
-  - Separate switches for **cursor blur** and **window & item blur**, plus **Launch at startup** and **Pause in fullscreen**.
+  - **Display refresh rate**: drag the slider, click a mark (60 / 120 / 144 / 240), click the number to type any rate (30–500 Hz), or press **Detect** to read it from your screen. The blur timing is tuned to match.
+  - Separate switches for **cursor blur** and **window blur**, plus **Launch at startup** and **Pause in fullscreen**.
   - Sliders for each trail: **Strength**, **Blur length**, **Min. speed** (slow moves stay sharp), **Smoothness**, and **Gap fix**.
-  - Every change applies instantly.
+  - The **On / Paused** switch at the top turns everything off (and is remembered after a restart).
+  - Click any value to type an exact number. Every change applies instantly.
 
 ## Settings file (`settings.ini`, created next to the exe)
 
@@ -55,33 +56,34 @@ Everything below can be changed in the Settings window. The file is only needed 
 | `Strength` | `45` | How visible the cursor smear is (10–90 %) |
 | `Count` | `20` | Copies used to draw the smear (more = smoother) |
 | `LeadMs` | `6` | Predict ahead to close the gap at the cursor. Raise if there's a gap, lower if the smear pokes out in front |
-| `WindowBlur` | `1` | Smear for dragged windows and items (1/0) |
+| `WindowBlur` | `1` | Smear for dragged app windows (1/0) |
 | `WindowShutterMs` | `17` | Blur length for windows |
 | `WindowStrength` | `25` | How visible the window smear is |
 | `WindowCopies` | `8` | Copies used for the window smear |
-| `WindowLeadMs` | `4` | Predict ahead for windows |
+| `WindowLeadMs` | `0` | Predict ahead for windows (not needed: windows and their blur are drawn in the same frame) |
 | `PauseInFullscreen` | `1` | Turn the effect off while a fullscreen app/game is in front |
 | `CursorBlur` | `1` | Cursor smear on/off |
 | `MinSpeed` | `600` | Only blur the cursor above this speed (px/s), so slow moves stay sharp. 0 = always |
-| `WindowMinSpeed` | `400` | Same for dragged windows and items |
-| `RefreshHz` | `240` | Refresh-rate preset the timing came from (set by the Settings window) |
+| `WindowMinSpeed` | `400` | Same for dragged windows |
+| `RefreshHz` | `240` | Your display refresh rate (set by the Settings window, which derives the timing from it) |
+| `Enabled` | `1` | Master switch (0 = paused) |
 
 Save the file, then choose **Reload settings** from the tray menu.
 
 ## Match the settings to your refresh rate
 
-> **The defaults were tuned on a 240 Hz display.** On a different refresh rate, use the matching row below as a starting point, then adjust `Strength` to taste.
+> **Easiest:** open Settings (click the tray icon) and set **Display refresh rate**, or press **Detect**. The timing below is filled in for you, for any rate from 30 to 500 Hz.
 
-The overlay redraws once per display frame, so on a lower refresh rate each copy has to cover a longer step (`ShutterMs`), and the screen delay the smear has to make up for is longer (`LeadMs` ≈ 1.5 frames).
+The overlay redraws once per display frame, so on a lower refresh rate each copy has to cover a longer step (`ShutterMs`), and the screen delay the smear has to make up for is longer (`LeadMs` ≈ 1.5 frames). Values the Settings window uses:
 
-| Your display | `ShutterMs` | `Count` | `LeadMs` | `WindowShutterMs` | `WindowLeadMs` |
-|---|---|---|---|---|---|
-| **240 Hz** (defaults) | 25 | 20 | 6 | 17 | 4 |
-| 144–165 Hz | 25 | 16 | 10 | 20 | 7 |
-| 120 Hz | 30 | 16 | 12 | 25 | 8 |
-| 60 Hz | 33 | 12 | 20 | 33 | 16 |
-
-- **Gap between the cursor and the smear?** Raise `LeadMs` (and `WindowLeadMs` for windows).
+| Your display | `ShutterMs` | `Count` | `LeadMs` | `WindowShutterMs` |
+|---|---|---|---|---|
+| **240 Hz** (defaults) | 25 | 20 | 6 | 17 |
+| 165 Hz | 25 | 16 | 9 | 18 |
+| 144 Hz | 25 | 16 | 10 | 20 |
+| 120 Hz | 30 | 16 | 12 | 25 |
+| 60 Hz | 33 | 12 | 20 | 33 |
+- **Gap between the cursor and the smear?** Raise `LeadMs` (Gap fix).
 - **Smear pokes out in front of the cursor when you stop?** Lower `LeadMs`.
 - **Too strong or too faint?** Change `Strength` / `WindowStrength` (around 25 = subtle, 45 = clear, 65 = bold).
 - Not sure of your refresh rate? **Settings → System → Display → Advanced display → Choose a refresh rate.**
@@ -99,7 +101,7 @@ The exe is written to `dist\Blurr.exe`.
 ## How it works
 
 - **Cursor:** a ring buffer records the pointer position every display frame. Each frame, copies of the current cursor image are placed along the path from the last `ShutterMs`, each as a tiny click-through layered window with equal low opacity, so they merge into one smear. Opacity adapts to how many copies overlap at the current speed.
-- **Windows / items:** a WinEvent hook detects window drags (`EVENT_SYSTEM_MOVESIZESTART`) and drag images (`SysDragImage`). Live DWM thumbnails of the window are placed along its recent path, just below it in z-order, and clipped with a window region so they never draw under the real window.
+- **Windows:** a WinEvent hook detects window drags (`EVENT_SYSTEM_MOVESIZESTART`). The window is captured once as it looks on screen, and faint click-through copies of that snapshot are placed along its recent path, just below the real window in z-order. Click-through matters: copies the mouse can hit would become drop targets and break drag-and-drop.
 - Frames are paced with `DwmFlush`, so it runs at your display's refresh rate and sleeps when nothing moves.
 
 ## Known issues & planned

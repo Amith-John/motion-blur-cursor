@@ -162,6 +162,32 @@ static class Theme
     }
 }
 
+// Current refresh rate of the monitor under the mouse.
+static class Display
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DEVMODE
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+        public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+        public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+    }
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+
+    public static int CurrentHz()
+    {
+        var dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+        string dev = Screen.FromPoint(Cursor.Position).DeviceName;
+        if (!EnumDisplaySettings(dev, -1, ref dm)) return 0; // ENUM_CURRENT_SETTINGS
+        return dm.dmDisplayFrequency > 1 ? dm.dmDisplayFrequency : 0;
+    }
+}
+
 static class App
 {
     public static Settings S;
@@ -169,7 +195,7 @@ static class App
     public static Renderer R;
     public static NotifyIcon Tray;
     public static event Action Changed;
-    public const string Version = "1.2.0";
+    public const string Version = "1.2.1";
     public const string Repo = "https://github.com/Amith-John/motion-blur-cursor";
 
     static Thread worker;
@@ -184,6 +210,7 @@ static class App
         R = r; worker = t; SettingsPath = path;
         for (int i = 0; i < 10 && S == null; i++) { try { S = Settings.Load(path); } catch (IOException) { Thread.Sleep(50); } }
         if (S == null) S = new Settings();
+        R.Paused = !S.Enabled;
 
         saveTimer = new System.Windows.Forms.Timer { Interval = 120 };
         saveTimer.Tick += (a, b) => Flush();
@@ -223,8 +250,10 @@ static class App
 
     public static bool Paused
     {
-        get { return R.Paused; }
-        set { R.Paused = value; if (Changed != null) Changed(); }
+        // Master switch: saved in settings (Enabled=0/1) so it survives restarts; R.Paused applies it
+        // to the renderer immediately, before the debounced save + reload.
+        get { return !S.Enabled; }
+        set { S.Enabled = !value; R.Paused = value; Commit(); }
     }
 
     // --- Launch at startup (HKCU Run key). Also cleans up entries from the old "Motion Blur Cursor" name. ---
@@ -434,6 +463,7 @@ abstract class Smooth : Control
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
                  ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        SetStyle(ControlStyles.StandardDoubleClick, false); // quick repeated clicks each count as a click
         BackColor = Theme.Card;
     }
     protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
@@ -569,25 +599,46 @@ class Segmented : Smooth
     protected override void Dispose(bool d) { if (d) { anim.Dispose(); font.Dispose(); } base.Dispose(d); }
 }
 
-// Labelled slider: "Label ............ value" on top, track below.
+// Labelled slider: "Label ............ value" on top, track below, optional tick marks under it.
+// Click the value to type an exact number.
 class Slider : Smooth
 {
     public string Label = "", Suffix = "";
     public int Min, Max, Step = 1;
+    public int EditMax;                // typed values may go up to this (beyond the track); 0 = Max
     public string ZeroText;            // shown instead of "0" + suffix, e.g. "Always"
-    int val; bool drag, hover;
-    readonly Font font = Theme.Ui(14), valFont = Theme.Ui(13);
+    public int[] Marks;                // labelled ticks under the track (click to jump)
+    int val; bool drag, hover, hoverValue; int hoverMark = -1;
+    Rectangle valueRect;
+    TextBox editor;
+    readonly Font font = Theme.Ui(14), valFont = Theme.Ui(13), markFont = Theme.Ui(12);
     public event EventHandler ValueChanged;
 
     public Slider() { Height = Theme.P(52); Cursor = Cursors.Hand; }
 
-    public int Value { get { return val; } set { int v = Math.Max(Min, Math.Min(Max, value)); if (v != val) { val = v; Invalidate(); } } }
+    int Upper { get { return EditMax > Max ? EditMax : Max; } }
+    public int Value { get { return val; } set { int v = Math.Max(Min, Math.Min(Upper, value)); if (v != val) { val = v; Invalidate(); } } }
 
     float R { get { return Theme.P(10); } }
     float TrackY { get { return Theme.P(37); } }
     float X0 { get { return R; } }
     float X1 { get { return Width - R - 1; } }
-    float ThumbX { get { return Max > Min ? X0 + (X1 - X0) * (val - Min) / (float)(Max - Min) : X0; } }
+    float XOf(int v) { return Max > Min ? X0 + (X1 - X0) * (Math.Min(Max, Math.Max(Min, v)) - Min) / (float)(Max - Min) : X0; }
+    float ThumbX { get { return XOf(val); } }
+    string ValueText { get { return val == 0 && ZeroText != null ? ZeroText : val + Suffix; } }
+
+    Rectangle MarkRect(int i)
+    {
+        string s = Marks[i].ToString();
+        int w = Theme.Measure(s, markFont) + Theme.P(10), x = (int)XOf(Marks[i]) - w / 2;
+        return new Rectangle(x, (int)TrackY + Theme.P(12), w, markFont.Height + Theme.P(4));
+    }
+    int MarkAt(Point p)
+    {
+        if (Marks == null) return -1;
+        for (int i = 0; i < Marks.Length; i++) if (MarkRect(i).Contains(p)) return i;
+        return -1;
+    }
 
     void SetFromX(int x)
     {
@@ -597,27 +648,70 @@ class Slider : Smooth
 
     void Set(int v)
     {
-        v = Math.Max(Min, Math.Min(Max, v));
+        v = Math.Max(Min, Math.Min(Upper, v));
         if (v == val) return;
         val = v; Invalidate();
         if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
     }
 
-    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (!Enabled) return; Focus(); drag = true; Capture = true; SetFromX(e.X); }
+    // --- typing an exact value ---
+    void BeginEdit()
+    {
+        if (editor != null || Parent == null) return;
+        int w = Math.Max(valueRect.Width + Theme.P(16), Theme.P(64));
+        editor = new TextBox
+        {
+            Text = val.ToString(), BorderStyle = BorderStyle.FixedSingle, Font = valFont, TextAlign = HorizontalAlignment.Right,
+            BackColor = Color.FromArgb(30, 30, 30), ForeColor = Color.White, MaxLength = 5,
+        };
+        editor.Bounds = new Rectangle(Left + Width - w, Top - Theme.P(2), w, valueRect.Height + Theme.P(4));
+        editor.KeyDown += (s, e) =>
+        {
+            if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; EndEdit(true); }
+            else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; EndEdit(false); }
+        };
+        editor.KeyPress += (s, e) => { if (!char.IsDigit(e.KeyChar) && !char.IsControl(e.KeyChar)) e.Handled = true; };
+        editor.LostFocus += (s, e) => EndEdit(true);
+        Parent.Controls.Add(editor); editor.BringToFront(); editor.Focus(); editor.SelectAll();
+    }
+
+    void EndEdit(bool commit)
+    {
+        if (editor == null) return;
+        var ed = editor; editor = null;
+        int v;
+        if (commit && int.TryParse(ed.Text, out v)) Set(v);
+        if (ed.Parent != null) ed.Parent.Controls.Remove(ed);
+        ed.Dispose();
+        Invalidate();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e); if (!Enabled) return;
+        if (valueRect.Contains(e.Location)) { BeginEdit(); return; }
+        int m = MarkAt(e.Location);
+        if (m >= 0) { Focus(); Set(Marks[m]); return; }
+        Focus(); drag = true; Capture = true; SetFromX(e.X);
+    }
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
         if (drag) SetFromX(e.X);
         bool h = Math.Abs(e.X - ThumbX) <= R * 1.4f && Math.Abs(e.Y - TrackY) <= R * 1.4f;
-        if (h != hover) { hover = h; Invalidate(); }
+        bool hv = !drag && valueRect.Contains(e.Location);
+        int hm = drag ? -1 : MarkAt(e.Location);
+        if (h != hover || hv != hoverValue || hm != hoverMark) { hover = h; hoverValue = hv; hoverMark = hm; Invalidate(); }
+        Cursor = hv ? Cursors.IBeam : Cursors.Hand;
     }
     protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); drag = false; Capture = false; Invalidate(); }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; hoverValue = false; hoverMark = -1; Invalidate(); }
     protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || base.IsInputKey(k); }
     protected override void OnKeyDown(KeyEventArgs e)
     {
         if (e.KeyCode == Keys.Left) Set(val - Step);
         if (e.KeyCode == Keys.Right) Set(val + Step);
+        if (e.KeyCode == Keys.Enter) BeginEdit();
         base.OnKeyDown(e);
     }
 
@@ -626,10 +720,27 @@ class Slider : Smooth
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(BackColor);
         Color txt = Enabled ? Theme.Text : Theme.Dim, sub = Enabled ? Theme.Sub : Theme.Dim, acc = Enabled ? Theme.Accent : Theme.Dim;
         Theme.Draw(g, Label, font, txt, 0, Theme.P(2));
-        Theme.DrawRight(g, val == 0 && ZeroText != null ? ZeroText : val + Suffix, valFont, sub, Width - 1, Theme.P(3));
+
+        // value (clickable: a subtle pill appears on hover)
+        string vt = ValueText;
+        int vw = Theme.Measure(vt, valFont);
+        valueRect = new Rectangle(Width - 1 - vw - Theme.P(8), 0, vw + Theme.P(8), valFont.Height + Theme.P(6));
+        if (hoverValue && Enabled) Theme.Fill(g, Color.FromArgb(28, 255, 255, 255), valueRect, Theme.P(4));
+        Theme.DrawRight(g, vt, valFont, hoverValue && Enabled ? Theme.Text : sub, Width - 1 - Theme.P(4), Theme.P(3));
+
         float th = Theme.P(4), y = TrackY, x = ThumbX;
         Theme.Fill(g, Theme.Track, new RectangleF(X0, y - th / 2, X1 - X0, th), th / 2);
         Theme.Fill(g, acc, new RectangleF(X0, y - th / 2, Math.Max(th, x - X0), th), th / 2);
+
+        if (Marks != null)
+            for (int i = 0; i < Marks.Length; i++)
+            {
+                var mr = MarkRect(i);
+                bool on = Marks[i] == val;
+                if (i == hoverMark && Enabled) Theme.Fill(g, Color.FromArgb(28, 255, 255, 255), mr, Theme.P(4));
+                Theme.DrawCentered(g, Marks[i].ToString(), markFont, on && Enabled ? Theme.Text : sub, mr);
+            }
+
         float r = R;
         using (var b = new SolidBrush(Color.FromArgb(69, 69, 69))) g.FillEllipse(b, x - r, y - r, 2 * r, 2 * r);
         using (var pen = new Pen(Color.FromArgb(90, 90, 90), 1)) g.DrawEllipse(pen, x - r, y - r, 2 * r, 2 * r);
@@ -637,7 +748,7 @@ class Slider : Smooth
         using (var b = new SolidBrush(Enabled && hover ? Theme.AccentHi : acc)) g.FillEllipse(b, x - ir, y - ir, 2 * ir, 2 * ir);
     }
 
-    protected override void Dispose(bool d) { if (d) { font.Dispose(); valFont.Dispose(); } base.Dispose(d); }
+    protected override void Dispose(bool d) { if (d) { EndEdit(false); font.Dispose(); valFont.Dispose(); markFont.Dispose(); } base.Dispose(d); }
 }
 
 // Rounded button: filled (accent) or outlined.
@@ -662,7 +773,7 @@ class PillButton : Smooth
             if (hover) Theme.Fill(g, Color.FromArgb(down ? 18 : 28, 255, 255, 255), r, r.Height / 2);
             Theme.Stroke(g, Color.FromArgb(80, 80, 80), r, r.Height / 2, Math.Max(1f, Theme.K));
         }
-        Theme.DrawCentered(g, Text, font, Color.White, ClientRectangle);
+        Theme.DrawCentered(g, Text, font, Enabled ? Color.White : Theme.Dim, ClientRectangle);
         if (Focused && ShowFocusCues) Theme.Stroke(g, Color.FromArgb(160, 255, 255, 255), r, r.Height / 2, 1);
     }
     protected override void Dispose(bool d) { if (d) font.Dispose(); base.Dispose(d); }
@@ -679,7 +790,8 @@ class SettingsForm : Form
         rowTitle = Theme.Ui(14), rowDesc = Theme.Ui(12.5f), glyphFont = Theme.Glyph(18), smallFont = Theme.Ui(12.5f);
 
     ToggleSwitch enabledSw, cursorSw, windowSw, startupSw, fullscreenSw;
-    Segmented hz;
+    Slider hz;
+    PillButton detect;
     Slider cStrength, cShutter, cSpeed, cCount, cLead, wStrength, wShutter, wSpeed, wCount, wLead;
     CardInfo hzCard;
     bool syncing;
@@ -705,22 +817,28 @@ class SettingsForm : Form
         // --- Left column ---
         const int LX = 24, LW = 412;
         hzCard = AddCard(LX, 92, LW, 150, "", "Display refresh rate", "", null);
-        hz = new Segmented { Items = new[] { "60 Hz", "120 Hz", "144 Hz", "165 Hz", "240 Hz" }, Bounds = Rc(LX + 20, 92 + 78, LW - 40, 52) };
-        hz.Changed += (s, e) => { if (syncing) return; App.S.ApplyPreset(Settings.PresetHz[hz.Selected]); SyncSliders(); App.Commit(); Invalidate(); };
+        hzCard.Active = () => !App.Paused;
+        hz = new Slider { Label = "Refresh rate", Suffix = " Hz", Min = Settings.MinHz, Max = 300, EditMax = Settings.MaxHz,
+            Marks = new[] { 60, 120, 144, 240 }, Bounds = Rc(LX + 20, 92 + 64, LW - 40, 78) };
+        hz.ValueChanged += (s, e) => { if (syncing) return; SetRefresh(hz.Value); };
         Controls.Add(hz);
+        detect = new PillButton { Text = "Detect", Bounds = Rc(LX + LW - 20 - 86, 92 + 16, 86, 32) };
+        detect.Click += (s, e) => { int d = Display.CurrentHz(); if (d > 0) SetRefresh(d); };
+        Controls.Add(detect);
+        Func<bool> live = () => !App.Paused;
 
         int y = 252;
         cursorSw = ToggleCard(LX, ref y, LW, "", "Cursor blur", "Smear behind the mouse pointer",
-            on => App.S.CursorBlur = on);
-        windowSw = ToggleCard(LX, ref y, LW, "", "Window & item blur", "Dragged app windows, files and icons",
-            on => App.S.WindowBlur = on);
-        startupSw = ToggleCard(LX, ref y, LW, "", "Launch at startup", "Start automatically when you sign in", null);
+            on => App.S.CursorBlur = on, live);
+        windowSw = ToggleCard(LX, ref y, LW, "", "Window blur", "Smear behind app windows you drag",
+            on => App.S.WindowBlur = on, live);
+        startupSw = ToggleCard(LX, ref y, LW, "", "Launch at startup", "Start automatically when you sign in", null, null);
         startupSw.Toggled += (s, e) => App.Startup = startupSw.On;
         fullscreenSw = ToggleCard(LX, ref y, LW, "", "Pause in fullscreen", "Turn off while games or fullscreen apps run",
-            on => App.S.PauseInFullscreen = on);
+            on => App.S.PauseInFullscreen = on, live);
 
         // Tips + about / reset cards
-        AddCard(LX, 580, LW, 106, "", "Tips", "Smear lags behind the cursor? Raise Gap fix.\nWant slow moves blurred too? Lower Min. speed.", null);
+        AddCard(LX, 580, LW, 106, "", "Tips", "Click any value to type an exact number.\nWant slow moves blurred too? Lower Min. speed.", null);
         AddCard(LX, 696, LW, 114, "", "Blurr " + App.Version, "Free and open source (MIT)", null);
         var reset = new PillButton { Text = "Reset to defaults", Bounds = Rc(LX + 20, 696 + 62, 180, 36) };
         reset.Click += (s, e) => ResetDefaults();
@@ -730,7 +848,7 @@ class SettingsForm : Form
 
         // --- Right column ---
         const int RX = 456, RW = 420, CY = 92, WY = 456, CH = 354;
-        AddCard(RX, CY, RW, CH, "", "Cursor trail", "Changes apply instantly", () => App.S.CursorBlur);
+        AddCard(RX, CY, RW, CH, "", "Cursor trail", "Changes apply instantly", () => !App.Paused && App.S.CursorBlur);
         cStrength = AddSlider(RX, CY, 0, RW, "Strength", "%", 5, 90, v => App.S.Strength = v);
         cShutter = AddSlider(RX, CY, 1, RW, "Blur length", " ms", 8, 60, v => App.S.ShutterMs = v);
         cSpeed = AddSlider(RX, CY, 2, RW, "Min. speed (slow moves stay sharp)", " px/s", 0, 3000, v => App.S.MinSpeed = v);
@@ -738,7 +856,7 @@ class SettingsForm : Form
         cCount = AddSlider(RX, CY, 3, RW, "Smoothness", " copies", 4, 40, v => App.S.Count = v);
         cLead = AddSlider(RX, CY, 4, RW, "Gap fix (look-ahead)", " ms", 0, 20, v => App.S.LeadMs = v);
 
-        AddCard(RX, WY, RW, CH, "", "Window & item trail", "For dragged windows, files and icons", () => App.S.WindowBlur);
+        AddCard(RX, WY, RW, CH, "", "Window trail", "For app windows you drag", () => !App.Paused && App.S.WindowBlur);
         wStrength = AddSlider(RX, WY, 0, RW, "Strength", "%", 5, 90, v => App.S.WindowStrength = v);
         wShutter = AddSlider(RX, WY, 1, RW, "Blur length", " ms", 8, 60, v => App.S.WindowShutterMs = v);
         wSpeed = AddSlider(RX, WY, 2, RW, "Min. speed (slow moves stay sharp)", " px/s", 0, 3000, v => App.S.WindowMinSpeed = v);
@@ -772,9 +890,9 @@ class SettingsForm : Form
         Controls.Add(t); return t;
     }
 
-    ToggleSwitch ToggleCard(int x, ref int y, int w, string glyph, string title, string desc, Action<bool> apply)
+    ToggleSwitch ToggleCard(int x, ref int y, int w, string glyph, string title, string desc, Action<bool> apply, Func<bool> active)
     {
-        cards.Add(new CardInfo { R = Rc(x, y, w, 72), Glyph = glyph, Title = title, Desc = desc, Active = null });
+        cards.Add(new CardInfo { R = Rc(x, y, w, 72), Glyph = glyph, Title = title, Desc = desc, Active = active });
         var t = AddToggle(x + w - 20 - 44, y + 25, Theme.Card);
         if (apply != null) t.Toggled += (s, e) => { apply(t.On); App.Commit(); };
         y += 82;
@@ -788,19 +906,24 @@ class SettingsForm : Form
         {
             if (syncing) return;
             apply(sl.Value);
-            App.S.RefreshHz = App.S.MatchingPreset();
-            syncing = true; hz.Selected = Array.IndexOf(Settings.PresetHz, App.S.RefreshHz); syncing = false;
             App.Commit(); Invalidate(hzCard.R);
         };
         Controls.Add(sl); return sl;
     }
 
+    void SetRefresh(int v)
+    {
+        App.S.ApplyRefresh(v);
+        SyncSliders();
+        App.Commit();
+        Invalidate(hzCard.R);
+    }
+
     void ResetDefaults()
     {
         var d = new Settings();
-        int keepHz = hz.Selected >= 0 ? Settings.PresetHz[hz.Selected] : 240;
-        d.ApplyPreset(keepHz);
-        d.Mode = App.S.Mode; d.Size = App.S.Size; d.Color = App.S.Color;
+        d.ApplyRefresh(App.S.RefreshHz);
+        d.Mode = App.S.Mode; d.Size = App.S.Size; d.Color = App.S.Color; d.Enabled = App.S.Enabled;
         App.S = d;
         App.Commit();
         Invalidate();
@@ -813,7 +936,8 @@ class SettingsForm : Form
         enabledSw.On = !App.Paused;
         cursorSw.On = s.CursorBlur; windowSw.On = s.WindowBlur; fullscreenSw.On = s.PauseInFullscreen;
         startupSw.On = App.Startup;
-        hz.Selected = Array.IndexOf(Settings.PresetHz, s.MatchingPreset());
+        bool live = !App.Paused;
+        cursorSw.Enabled = live; windowSw.Enabled = live; fullscreenSw.Enabled = live; detect.Enabled = live;
         SyncSliders();
         syncing = false;
         Invalidate();
@@ -823,10 +947,11 @@ class SettingsForm : Form
     {
         bool was = syncing; syncing = true;
         var s = App.S;
+        hz.Value = s.RefreshHz; hz.Enabled = !App.Paused;
         cStrength.Value = s.Strength; cShutter.Value = s.ShutterMs; cSpeed.Value = s.MinSpeed; cCount.Value = s.Count; cLead.Value = s.LeadMs;
         wStrength.Value = s.WindowStrength; wShutter.Value = s.WindowShutterMs; wSpeed.Value = s.WindowMinSpeed; wCount.Value = s.WindowCopies; wLead.Value = s.WindowLeadMs;
-        foreach (var c in new[] { cStrength, cShutter, cSpeed, cCount, cLead }) c.Enabled = s.CursorBlur;
-        foreach (var c in new[] { wStrength, wShutter, wSpeed, wCount, wLead }) c.Enabled = s.WindowBlur;
+        foreach (var c in new[] { cStrength, cShutter, cSpeed, cCount, cLead }) c.Enabled = !App.Paused && s.CursorBlur;
+        foreach (var c in new[] { wStrength, wShutter, wSpeed, wCount, wLead }) c.Enabled = !App.Paused && s.WindowBlur;
         syncing = was;
     }
 
@@ -838,7 +963,7 @@ class SettingsForm : Form
         // Header
         Theme.DrawAppIcon(g, new RectangleF(Theme.P(24), Theme.P(22), Theme.P(48), Theme.P(48)));
         Theme.Draw(g, "Blurr", titleFont, Theme.Text, Theme.P(86), Theme.P(20));
-        Theme.Draw(g, "Motion blur for your cursor, windows and dragged items", subFont, Theme.Sub, Theme.P(88), Theme.P(51));
+        Theme.Draw(g, "Motion blur for your cursor and the windows you drag", subFont, Theme.Sub, Theme.P(88), Theme.P(51));
         string st = App.Paused ? "Paused" : "On";
         Theme.DrawRight(g, st, rowTitle, App.Paused ? Theme.Sub : Theme.Text, enabledSw.Left - Theme.P(12), enabledSw.Top + (enabledSw.Height - rowTitle.Height) / 2);
 
@@ -870,8 +995,7 @@ class SettingsForm : Form
 
     static string HzDesc()
     {
-        int m = App.S.MatchingPreset();
-        return m > 0 ? "Blur timing tuned for a " + m + " Hz screen" : "Custom timing. Pick a rate to load tuned values";
+        return App.S.TimingMatchesRefresh() ? "Blur timing tuned for " + App.S.RefreshHz + " Hz" : "Custom timing (sliders changed)";
     }
 
     protected override void Dispose(bool disposing)

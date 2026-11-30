@@ -99,7 +99,7 @@ class Settings
     public int WindowShutterMs = 17;
     public int WindowStrength = 25;
     public int LeadMs = 6;             // predict ahead to cancel display delay (closes the gap at the cursor)
-    public int WindowLeadMs = 4;
+    public int WindowLeadMs = 0;       // windows are composited in the same frame as their copies: no look-ahead needed
     public bool CursorBlur = true;     // smear behind the mouse pointer
     public int MinSpeed = 600;         // px/s (at 100% scaling) below which the cursor smear stays off
     public int WindowMinSpeed = 400;   // same for dragged windows / items
@@ -111,30 +111,50 @@ class Settings
         return Math.Max(0, Math.Min(1, (pxPerSec - min) / (min * 0.5)));
     }
     public static readonly double DpiScale = Math.Max(1, N.GetDpiForSystem()) / 96.0;
-    public int RefreshHz = 240;        // preset the timing values were taken from (0 = custom)
+    public int RefreshHz = 240;        // display refresh rate the timing values were derived from
+    public bool Enabled = true;        // master on/off (also the tray menu's Pause)
+    public const int MinHz = 30, MaxHz = 500;
 
-    // Tuned timing per display refresh rate: ShutterMs, Count, LeadMs, WindowShutterMs, WindowLeadMs
+    // Tuned timing at known refresh rates; any other rate is interpolated between them.
+    // Columns: ShutterMs, Count, LeadMs, WindowShutterMs. Windows need no look-ahead: DWM draws the
+    // copies in the same frame as the window itself, so WindowLeadMs is always 0.
     public static readonly int[] PresetHz = { 60, 120, 144, 165, 240 };
-    static readonly int[][] PresetVals = {
-        new[] { 33, 12, 20, 33, 16 }, new[] { 30, 16, 12, 25, 8 }, new[] { 25, 16, 10, 20, 7 },
-        new[] { 25, 16, 9, 18, 6 },   new[] { 25, 20, 6, 17, 4 } };
+    static readonly double[][] PresetVals = {
+        new double[] { 33, 12, 20, 33 }, new double[] { 30, 16, 12, 25 }, new double[] { 25, 16, 10, 20 },
+        new double[] { 25, 16, 9, 18 },  new double[] { 25, 20, 6, 17 } };
 
-    public void ApplyPreset(int hz)
+    static int[] TimingFor(int hz)
     {
-        int i = Array.IndexOf(PresetHz, hz); if (i < 0) return;
-        var v = PresetVals[i];
-        ShutterMs = v[0]; Count = v[1]; LeadMs = v[2]; WindowShutterMs = v[3]; WindowLeadMs = v[4]; RefreshHz = hz;
+        var r = new int[4];
+        for (int c = 0; c < 4; c++)
+        {
+            double v;
+            if (hz <= PresetHz[0]) v = PresetVals[0][c];
+            else if (hz >= PresetHz[PresetHz.Length - 1])
+                v = c == 2 ? Math.Max(3, 1450.0 / hz) : PresetVals[PresetHz.Length - 1][c]; // look-ahead ~1.5 frames
+            else
+            {
+                int i = 1; while (PresetHz[i] < hz) i++;
+                double f = (hz - PresetHz[i - 1]) / (double)(PresetHz[i] - PresetHz[i - 1]);
+                v = PresetVals[i - 1][c] + (PresetVals[i][c] - PresetVals[i - 1][c]) * f;
+            }
+            r[c] = (int)Math.Round(v);
+        }
+        return r;
     }
 
-    // Which preset the current timing values match (0 if none / custom).
-    public int MatchingPreset()
+    public void ApplyRefresh(int hz)
     {
-        for (int i = 0; i < PresetHz.Length; i++)
-        {
-            var v = PresetVals[i];
-            if (ShutterMs == v[0] && Count == v[1] && LeadMs == v[2] && WindowShutterMs == v[3] && WindowLeadMs == v[4]) return PresetHz[i];
-        }
-        return 0;
+        hz = Math.Max(MinHz, Math.Min(MaxHz, hz));
+        var v = TimingFor(hz);
+        ShutterMs = v[0]; Count = v[1]; LeadMs = v[2]; WindowShutterMs = v[3]; WindowLeadMs = 0; RefreshHz = hz;
+    }
+
+    // True when the timing values are exactly what RefreshHz gives (false = hand-tuned).
+    public bool TimingMatchesRefresh()
+    {
+        var v = TimingFor(RefreshHz);
+        return ShutterMs == v[0] && Count == v[1] && LeadMs == v[2] && WindowShutterMs == v[3] && WindowLeadMs == 0;
     }
 
     public Settings Clone() { return (Settings)MemberwiseClone(); }
@@ -154,6 +174,8 @@ class Settings
         bool oldFormat = true;
         foreach (var raw in File.ReadAllLines(path)) if (raw.Trim().ToLowerInvariant().StartsWith("shutterms")) oldFormat = false;
         if (oldFormat) { s.Save(path); return s; } // upgrade the old CodePen-style settings file
+        bool pre121 = true; // files from before 1.2.1 have no Enabled= line
+        foreach (var raw in File.ReadAllLines(path)) if (raw.Trim().ToLowerInvariant().StartsWith("enabled")) pre121 = false;
         foreach (var raw in File.ReadAllLines(path))
         {
             var line = raw.Trim();
@@ -177,11 +199,14 @@ class Settings
                 case "leadms": if (n >= 0) s.LeadMs = Math.Min(n, 20); break;
                 case "windowleadms": if (n >= 0) s.WindowLeadMs = Math.Min(n, 20); break;
                 case "cursorblur": s.CursorBlur = v != "0" && v.ToLowerInvariant() != "false"; break;
-                case "refreshhz": s.RefreshHz = n; break;
+                case "refreshhz": if (n > 0) s.RefreshHz = Math.Max(MinHz, Math.Min(MaxHz, n)); break;
+                case "enabled": s.Enabled = v != "0" && v.ToLowerInvariant() != "false"; break;
                 case "minspeed": if (n >= 0) s.MinSpeed = Math.Min(n, 5000); break;
                 case "windowminspeed": if (n >= 0) s.WindowMinSpeed = Math.Min(n, 5000); break;
             }
         }
+        // 1.2.1: window look-ahead caused jitter on dragged windows/folders, so it starts at 0.
+        if (pre121) s.WindowLeadMs = 0;
         return s;
     }
 
@@ -192,7 +217,8 @@ class Settings
             "; If you edit this file by hand, save it, then choose \"Reload settings\" from the tray icon.\r\n" +
             "; Works like high-refresh footage blended down to a lower frame rate: everything that moved\r\n" +
             "; during the last ShutterMs is smeared into one soft blur.\r\n" +
-            "\r\n; Display refresh rate the timing below was tuned for (60/120/144/165/240, 0 = custom)\r\nRefreshHz=" + RefreshHz + "\r\n" +
+            "\r\n; Master switch (1 = on, 0 = paused)\r\nEnabled=" + (Enabled ? 1 : 0) + "\r\n" +
+            "; Your display refresh rate in Hz (the Settings window derives the timing below from it)\r\nRefreshHz=" + RefreshHz + "\r\n" +
             "\r\n; --- Cursor ---\r\n" +
             "; On/off (1/0)\r\nCursorBlur=" + (CursorBlur ? 1 : 0) + "\r\n" +
             "; cursor = smear of your real pointer, circle = round dots\r\nMode=" + Mode + "\r\n" +
@@ -214,21 +240,35 @@ class Settings
     }
 }
 
-// Fading live copies (DWM thumbnails) of a window that is being dragged, placed just below it.
+// Fading copies of a window that is being dragged, placed just below it.
+// When the drag starts, the window's on-screen pixels are captured once; each trail copy is a
+// click-through layered window showing that snapshot (like the cursor copies). Click-through matters:
+// a trail window that can be hit by the mouse becomes a drop target, which blocks drag-and-drop
+// (red "no" cursor) and makes dragged items flicker.
 class WindowTrail
 {
+    [StructLayout(LayoutKind.Sequential)]
+    struct BITMAPINFOHEADER
+    {
+        public int biSize, biWidth, biHeight; public short biPlanes, biBitCount;
+        public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
+    }
+    [DllImport("gdi32")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER bi, uint usage, out IntPtr bits, IntPtr section, uint offset);
+    [DllImport("gdi32")] static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
+
     const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80;
-    const int WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x8000000, WS_EX_NOREDIRECTIONBITMAP = 0x200000;
+    const int WS_EX_LAYERED = 0x80000, WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x8000000;
     const uint WS_POPUP = 0x80000000;
+    const int ULW_ALPHA = 2;
 
     Settings S;
     IntPtr target = IntPtr.Zero;
     bool dragging;
     double lastActivity;
-    IntPtr[] wins = new IntPtr[0], thumbs = new IntPtr[0];
+    IntPtr[] wins = new IntPtr[0];
     double[] x = new double[0], y = new double[0];
     byte[] alpha = new byte[0];
-    int w, h;
+    int w, h;                       // size of the captured visible frame
     double[] ht = new double[2048], hx = new double[2048], hy = new double[2048];
     int head, count;
 
@@ -238,9 +278,9 @@ class WindowTrail
     {
         S = s;
         int n = s.WindowCopies;
-        wins = new IntPtr[n]; thumbs = new IntPtr[n]; x = new double[n]; y = new double[n]; alpha = new byte[n];
+        wins = new IntPtr[n]; x = new double[n]; y = new double[n]; alpha = new byte[n];
         for (int i = 0; i < n; i++)
-            wins[i] = N.CreateWindowEx(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, cls, "", WS_POPUP,
+            wins[i] = N.CreateWindowEx(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls, "", WS_POPUP,
                 0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, N.GetModuleHandle(IntPtr.Zero), IntPtr.Zero);
     }
 
@@ -251,24 +291,81 @@ class WindowTrail
         wins = new IntPtr[0];
     }
 
+    // Visible frame of a window (without the invisible resize borders).
+    static bool Frame(IntPtr hwnd, out N.RECT fb)
+    {
+        if (N.DwmGetWindowAttribute(hwnd, 9, out fb, Marshal.SizeOf(typeof(N.RECT))) == 0) return true;
+        return N.GetWindowRect(hwnd, out fb);
+    }
+
     public void Begin(IntPtr hwnd, double now)
     {
         if (S == null || !S.WindowBlur || wins.Length == 0 || hwnd == IntPtr.Zero) return;
         lastActivity = now;
         if (hwnd == target) { dragging = true; return; }
         Release();
-        N.RECT r; if (!N.GetWindowRect(hwnd, out r)) return;
+        N.RECT fb; if (!Frame(hwnd, out fb)) return;
+        int nw = fb.R - fb.L, nh = fb.B - fb.T;
+        if (nw < 8 || nh < 8 || (long)nw * nh > 8000L * 5000L) return;
+        w = nw; h = nh;
+        if (!Snapshot(fb)) return;
         target = hwnd; dragging = true; count = 0;
-        w = r.R - r.L; h = r.B - r.T;
-        Push(now, r.L, r.T);
+        Push(now, fb.L, fb.T);
         for (int i = 0; i < wins.Length; i++)
         {
-            x[i] = r.L; y[i] = r.T; alpha[i] = 0;
-            IntPtr th;
-            thumbs[i] = N.DwmRegisterThumbnail(wins[i], hwnd, out th) == 0 ? th : IntPtr.Zero;
-            SetProps(i, 0);
-            N.SetWindowPos(wins[i], hwnd, r.L, r.T, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            x[i] = fb.L; y[i] = fb.T; alpha[i] = 0;
+            N.SetWindowPos(wins[i], hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
+    }
+
+    // Capture the window as it looks on screen and load it into every trail window (invisible for now).
+    bool Snapshot(N.RECT fb)
+    {
+        IntPtr screen = N.GetDC(IntPtr.Zero), mem = N.CreateCompatibleDC(screen), bits;
+        var bi = new BITMAPINFOHEADER { biSize = Marshal.SizeOf(typeof(BITMAPINFOHEADER)), biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32 };
+        IntPtr bmp = CreateDIBSection(screen, ref bi, 0, out bits, IntPtr.Zero, 0);
+        if (bmp == IntPtr.Zero) { N.DeleteDC(mem); N.ReleaseDC(IntPtr.Zero, screen); return false; }
+        IntPtr old = N.SelectObject(mem, bmp);
+        BitBlt(mem, 0, 0, w, h, screen, fb.L, fb.T, 0x00CC0020 | 0x40000000); // SRCCOPY | CAPTUREBLT
+
+        // Opaque, with the rounded Windows 11 corners cut out (premultiplied alpha).
+        var px = new int[w * h];
+        Marshal.Copy(bits, px, 0, px.Length);
+        int rad = Math.Max(1, (int)Math.Round(8 * Settings.DpiScale));
+        for (int yy = 0; yy < h; yy++)
+        {
+            bool edgeRow = yy < rad || yy >= h - rad;
+            for (int xx = 0; xx < w; xx++)
+            {
+                int i = yy * w + xx;
+                double cov = 1;
+                if (edgeRow && (xx < rad || xx >= w - rad))
+                {
+                    double cx = xx < rad ? rad : w - rad, cy = yy < rad ? rad : h - rad;
+                    double d = Math.Sqrt((xx + 0.5 - cx) * (xx + 0.5 - cx) + (yy + 0.5 - cy) * (yy + 0.5 - cy));
+                    cov = Math.Max(0, Math.Min(1, rad - d + 0.5));
+                }
+                int c = px[i];
+                if (cov >= 1) px[i] = c | unchecked((int)0xFF000000);
+                else
+                {
+                    int a = (int)(cov * 255);
+                    int r = ((c >> 16) & 255) * a / 255, g = ((c >> 8) & 255) * a / 255, b = (c & 255) * a / 255;
+                    px[i] = (a << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+        }
+        Marshal.Copy(px, 0, bits, px.Length);
+
+        var size = new N.SIZE { cx = w, cy = h };
+        var src = new N.POINT();
+        var dst = new N.POINT { X = fb.L, Y = fb.T };
+        var bf = new N.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = 0, Format = 1 };
+        bool ok = true;
+        for (int i = 0; i < wins.Length; i++)
+            ok &= N.UpdateLayeredWindow(wins[i], screen, ref dst, ref size, mem, ref src, 0, ref bf, ULW_ALPHA);
+        N.SelectObject(mem, old); N.DeleteObject(bmp); N.DeleteDC(mem); N.ReleaseDC(IntPtr.Zero, screen);
+        return ok;
     }
 
     public void End(IntPtr hwnd, double now)
@@ -281,18 +378,11 @@ class WindowTrail
     {
         if (target == IntPtr.Zero) return false;
         if (!N.IsWindow(target) || !N.IsWindowVisible(target)) { Release(); return false; }
-        N.RECT r; N.GetWindowRect(target, out r);
-        int nw = r.R - r.L, nh = r.B - r.T;
-        bool resized = nw != w || nh != h;
-        if (resized) { w = nw; h = nh; }
-        if (count == 0 || hx[head] != r.L || hy[head] != r.T) lastActivity = now;
-        Push(now, r.L, r.T);
-
-        // Visible frame of the real window (without the invisible resize borders). Copies are
-        // clipped so they never draw under it: see-through (Mica/Acrylic) windows stay sharp and
-        // only the strip the window just left behind is smeared.
-        N.RECT fb;
-        if (N.DwmGetWindowAttribute(target, 9, out fb, Marshal.SizeOf(typeof(N.RECT))) != 0) fb = r;
+        N.RECT fb; if (!Frame(target, out fb)) { Release(); return false; }
+        // Being resized (or restored from maximised): the snapshot no longer fits, stop the trail.
+        if (Math.Abs((fb.R - fb.L) - w) > 2 || Math.Abs((fb.B - fb.T) - h) > 2) { Release(); return false; }
+        if (count == 0 || hx[head] != fb.L || hy[head] != fb.T) lastActivity = now;
+        Push(now, fb.L, fb.T);
 
         byte copyA = Settings.PerCopyAlpha(S.WindowStrength, wins.Length);
         bool any = false;
@@ -312,44 +402,26 @@ class WindowTrail
         }
         for (int i = 0; i < wins.Length; i++)
         {
-            double dx = x[i] - r.L, dy = y[i] - r.T, dist = Math.Sqrt(dx * dx + dy * dy);
+            double dx = x[i] - fb.L, dy = y[i] - fb.T, dist = Math.Sqrt(dx * dx + dy * dy);
             byte a = (off || dist < 1.0) ? (byte)0 : copyA;
             if (a > 0) any = true;
-            if (a == 0 && alpha[i] == 0 && !resized) continue;
-            if (a != alpha[i] || resized) SetProps(i, a);
+            if (a == 0 && alpha[i] == 0) continue;
+            var pt = new N.POINT { X = (int)Math.Round(x[i]), Y = (int)Math.Round(y[i]) };
+            var bf = new N.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = a, Format = 1 };
+            N.UpdateLayeredWindowPos(wins[i], IntPtr.Zero, ref pt, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref bf, ULW_ALPHA);
+            // keep the copies just below the real window, so it always covers them
+            if (a > 0) N.SetWindowPos(wins[i], target, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             alpha[i] = a;
-            int cx = (int)Math.Round(x[i]), cy = (int)Math.Round(y[i]);
-            if (a > 0)
-            {
-                IntPtr rgn = N.CreateRectRgn(0, 0, w, h);
-                IntPtr hole = N.CreateRectRgn(fb.L - cx, fb.T - cy, fb.R - cx, fb.B - cy);
-                N.CombineRgn(rgn, rgn, hole, 4); // RGN_DIFF
-                N.DeleteObject(hole);
-                N.SetWindowRgn(wins[i], rgn, false); // the window now owns rgn
-            }
-            N.SetWindowPos(wins[i], target, cx, cy, w, h, SWP_NOACTIVATE);
         }
         if (!dragging && !any && now - lastActivity > 150) { Release(); return false; }
         return true;
-    }
-
-    void SetProps(int i, byte a)
-    {
-        if (thumbs[i] == IntPtr.Zero) return;
-        var p = new N.DWM_THUMBNAIL_PROPERTIES();
-        p.dwFlags = 0x1 | 0x4 | 0x8 | 0x10;
-        p.rcDestination = new N.RECT { L = 0, T = 0, R = w, B = h };
-        p.opacity = a; p.fVisible = a > 0; p.fSourceClientAreaOnly = false;
-        N.DwmUpdateThumbnailProperties(thumbs[i], ref p);
     }
 
     void Release()
     {
         for (int i = 0; i < wins.Length; i++)
         {
-            if (thumbs[i] != IntPtr.Zero) { N.DwmUnregisterThumbnail(thumbs[i]); thumbs[i] = IntPtr.Zero; }
             N.SetWindowPos(wins[i], IntPtr.Zero, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
-            N.SetWindowRgn(wins[i], IntPtr.Zero, false);
             alpha[i] = 0;
         }
         target = IntPtr.Zero; dragging = false;
@@ -375,16 +447,40 @@ static class Hist
         if (count == 0) return;
         if (t >= ht[head])
         {
-            // velocity over the last ~8 ms
+            // Look-ahead. Velocity is a least-squares fit over the last ~24 ms, which is robust to the
+            // uneven timing of position updates (a 2-point estimate jumps around and caused artifacts).
+            double ahead = Math.Min(t - ht[head], 20);
+            if (ahead <= 0 || count < 3) return;
+            double t0 = ht[head], sn = 0, st = 0, sx = 0, sy = 0, stt = 0, stx = 0, sty = 0;
             int j = head;
-            for (int n = 1; n < count; n++) { j = (j - 1 + len) % len; if (ht[head] - ht[j] >= 8) break; }
-            double span = ht[head] - ht[j];
-            if (span > 0.5)
+            for (int n = 0; n < count && n < 96; n++)
             {
-                double ahead = Math.Min(t - ht[head], 20);
-                x += (hx[head] - hx[j]) / span * ahead;
-                y += (hy[head] - hy[j]) / span * ahead;
+                double tt = ht[j] - t0; if (tt < -24) break;
+                sn++; st += tt; sx += hx[j]; sy += hy[j]; stt += tt * tt; stx += tt * hx[j]; sty += tt * hy[j];
+                j = (j - 1 + len) % len;
             }
+            double den = sn * stt - st * st;
+            if (sn < 3 || den < 1e-6) return;
+            double vx = (sn * stx - st * sx) / den, vy = (sn * sty - st * sy) / den;
+            double m2 = vx * vx + vy * vy;
+            if (m2 < 1e-6) return;
+            // Only predict while the recent motion (last ~8 ms) agrees with the fit: when the pointer
+            // stops, slows or changes direction, prediction fades out instead of overshooting.
+            int k = head;
+            for (int n = 1; n < count; n++) { k = (k - 1 + len) % len; if (t0 - ht[k] >= 8) break; }
+            double span = t0 - ht[k];
+            if (span < 0.5) return;
+            double rx = (hx[head] - hx[k]) / span, ry = (hy[head] - hy[k]) / span;
+            double agree = Math.Max(0, Math.Min(1, (rx * vx + ry * vy) / m2));
+            // ...and the newest step on its own (catches a stop within the last frame)
+            int p = (head - 1 + len) % len; double step = t0 - ht[p];
+            if (step > 0.2)
+            {
+                double qx = (hx[head] - hx[p]) / step, qy = (hy[head] - hy[p]) / step;
+                agree = Math.Min(agree, Math.Max(0, Math.Min(1, (qx * vx + qy * vy) / m2)));
+            }
+            x += vx * ahead * agree;
+            y += vy * ahead * agree;
             return;
         }
         for (int n = 1; n < count; n++)
@@ -415,11 +511,8 @@ class Renderer
         {
             case 0x000A: wt.Begin(hwnd, now); break;          // EVENT_SYSTEM_MOVESIZESTART: window drag begins
             case 0x000B: wt.End(hwnd, now); break;            // EVENT_SYSTEM_MOVESIZEEND
-            case 0x8003: wt.End(hwnd, now); break;            // EVENT_OBJECT_HIDE (drag image gone)
-            case 0x800B:                                      // EVENT_OBJECT_LOCATIONCHANGE: dragged file/icon image
-                var sb = new StringBuilder(32); N.GetClassName(hwnd, sb, 32);
-                if (sb.ToString() == "SysDragImage") wt.Begin(hwnd, now);
-                break;
+            // Dragged files/icons (SysDragImage) are not followed: their pixels can't be captured cleanly,
+            // and trail windows near the cursor during drag-and-drop interfered with dropping.
         }
     }
 
@@ -457,8 +550,6 @@ class Renderer
         evProc = OnWinEvent;
         // WINEVENT_OUTOFCONTEXT (0) | WINEVENT_SKIPOWNPROCESS (2); delivered while this thread pumps messages
         IntPtr hk1 = N.SetWinEventHook(0x000A, 0x000B, IntPtr.Zero, evProc, 0, 0, 2);
-        IntPtr hk2 = N.SetWinEventHook(0x8003, 0x8003, IntPtr.Zero, evProc, 0, 0, 2);
-        IntPtr hk3 = N.SetWinEventHook(0x800B, 0x800B, IntPtr.Zero, evProc, 0, 0, 2);
         double last = 0, lastMove = 0, lastFsCheck = -1000;
         bool fullscreen = false, idle = false;
         N.POINT prev; N.GetCursorPos(out prev);
@@ -490,7 +581,7 @@ class Renderer
             Push(now, p.X, p.Y);
 
             if (S.PauseInFullscreen && now - lastFsCheck > 250) { fullscreen = IsFullscreenForeground(); lastFsCheck = now; }
-            bool off = Paused || (S.PauseInFullscreen && fullscreen);
+            bool off = Paused || !S.Enabled || (S.PauseInFullscreen && fullscreen);
             bool cursorOff = off || !S.CursorBlur;
 
             if (S.Mode == "cursor" && !cursorOff) RefreshCursorBitmap();
@@ -535,7 +626,7 @@ class Renderer
             if (!anyVisible && now - lastMove > 100) idle = true;
             else N.DwmFlush(); // pace to the display refresh rate
         }
-        N.UnhookWinEvent(hk1); N.UnhookWinEvent(hk2); N.UnhookWinEvent(hk3);
+        N.UnhookWinEvent(hk1);
         Destroy();
     }
 
