@@ -50,6 +50,8 @@ static class N
     [DllImport("gdi32")] public static extern bool DeleteDC(IntPtr dc);
     [DllImport("dwmapi")] public static extern int DwmFlush();
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] public static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32")] public static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
     [DllImport("user32")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
@@ -733,6 +735,10 @@ class Renderer
         var sb = new StringBuilder(64); N.GetClassName(fg, sb, 64);
         string cls = sb.ToString();
         if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd") return false;
+        // A maximized app (browser, editor...) is not a fullscreen game: its frame pokes past the
+        // screen edges, so the rect test alone would wrongly pause the blur.
+        if (N.IsZoomed(fg)) return false;
+        if ((N.GetWindowLong(fg, -16) & 0x00C00000) == 0x00C00000) return false; // has a title bar (WS_CAPTION)
         N.RECT r; if (!N.GetWindowRect(fg, out r)) return false;
         var mi = new N.MONITORINFO { cbSize = Marshal.SizeOf(typeof(N.MONITORINFO)) };
         if (!N.GetMonitorInfo(N.MonitorFromWindow(fg, 2), ref mi)) return false;
