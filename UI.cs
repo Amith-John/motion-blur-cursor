@@ -587,10 +587,10 @@ class Preset
         list.Add(new Preset
         {
             Name = "DrGekoz",
-            CursorStrength = 90, CursorShutterMs = 34, CursorMinSpeed = 1800, CursorCount = 22, CursorLeadMs = 8,
-            CursorFalloff = 35, CursorPostBlur = 7, NativeCursorOpacity = 70,
-            WindowStrength = 32, WindowShutterMs = 41, WindowMinSpeed = 400, WindowCopies = 7, WindowLeadMs = 0,
-            WindowFalloff = 35, WindowPostBlur = 7, WindowOnTop = true
+            CursorStrength = 90, CursorShutterMs = 33, CursorMinSpeed = 600, CursorCount = 17, CursorLeadMs = 6,
+            CursorFalloff = 49, CursorPostBlur = 2, NativeCursorOpacity = 100,
+            WindowStrength = 58, WindowShutterMs = 21, WindowMinSpeed = 400, WindowCopies = 8, WindowLeadMs = 0,
+            WindowFalloff = 0, WindowPostBlur = 2, WindowOnTop = true
         });
         list.Add(new Preset
         {
@@ -1346,34 +1346,51 @@ class SavePresetDialog : ModalCard
 
     public SavePresetDialog(string presetName) : base("Save preset", Theme.P(560), Theme.P(232))
     {
-        line1 = "Changes to " + '"' + presetName + '"' + " are not saved yet.";
-        line2 = "Overwrite that preset, or keep the new values as a separate preset.";
+        // presetName is null when the live settings match no saved preset: there is nothing to
+        // overwrite, so only Save As New and Cancel are offered.
+        bool canOverwrite = presetName != null && presetName.Length > 0;
+        if (canOverwrite)
+        {
+            line1 = "Changes to " + '"' + presetName + '"' + " are not saved yet.";
+            line2 = "Overwrite that preset, or keep the new values as a separate preset.";
+        }
+        else
+        {
+            line1 = "These settings don't match a saved preset yet.";
+            line2 = "Save them as a new preset to keep this look for later.";
+        }
 
         Font bf = Theme.Ui(14, FontStyle.Bold);
-        string ow = "Overwrite " + '"' + presetName + '"';
-        int owW = Math.Max(Theme.P(150), Theme.Measure(ow, bf) + Theme.P(36));
+        string ow = canOverwrite ? "Overwrite " + '"' + presetName + '"' : null;
+        int owW = canOverwrite ? Math.Max(Theme.P(150), Theme.Measure(ow, bf) + Theme.P(36)) : 0;
         int nwW = Math.Max(Theme.P(128), Theme.Measure("Save As New", bf) + Theme.P(36));
         int cwW = Math.Max(Theme.P(96), Theme.Measure("Cancel", bf) + Theme.P(36));
         bf.Dispose();
 
         int body = Math.Max(Theme.Measure(line1, BodyFont), Theme.Measure(line2, BodyFont)) + Theme.P(48);
-        int need = Theme.P(48) + owW + Theme.P(12) + nwW + Theme.P(12) + cwW;
+        int need = Theme.P(48) + nwW + Theme.P(12) + cwW + (canOverwrite ? owW + Theme.P(12) : 0);
         int w = Math.Max(Theme.P(560), Math.Max(need, body));
         ClientSize = new Size(w, Theme.P(232));
 
         int y = ClientSize.Height - Theme.P(24) - Theme.P(36);
         PillButton cancel = new PillButton { Text = "Cancel", Bounds = new Rectangle(w - Theme.P(24) - cwW, y, cwW, Theme.P(36)) };
-        PillButton saveNew = new PillButton { Text = "Save As New", Bounds = new Rectangle(cancel.Left - Theme.P(12) - nwW, y, nwW, Theme.P(36)) };
-        PillButton over = new PillButton { Text = ow, Primary = true, Bounds = new Rectangle(saveNew.Left - Theme.P(12) - owW, y, owW, Theme.P(36)) };
+        PillButton saveNew = new PillButton { Text = "Save As New", Primary = !canOverwrite,
+            Bounds = new Rectangle(cancel.Left - Theme.P(12) - nwW, y, nwW, Theme.P(36)) };
         cancel.Click += (s, e) => Cancel();
         saveNew.Click += (s, e) => { Choice = SaveChoice.SaveAsNew; DialogResult = DialogResult.OK; Close(); };
-        over.Click += (s, e) =>
+        Controls.Add(saveNew); Controls.Add(cancel);
+        if (canOverwrite)
         {
-            string err = OnOverwrite == null ? null : OnOverwrite();
-            if (err != null) { error = err; Invalidate(); return; }
-            Choice = SaveChoice.Overwrite; DialogResult = DialogResult.OK; Close();
-        };
-        Controls.Add(over); Controls.Add(saveNew); Controls.Add(cancel);
+            PillButton over = new PillButton { Text = ow, Primary = true,
+                Bounds = new Rectangle(saveNew.Left - Theme.P(12) - owW, y, owW, Theme.P(36)) };
+            over.Click += (s, e) =>
+            {
+                string err = OnOverwrite == null ? null : OnOverwrite();
+                if (err != null) { error = err; Invalidate(); return; }
+                Choice = SaveChoice.Overwrite; DialogResult = DialogResult.OK; Close();
+            };
+            Controls.Add(over);
+        }
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -1846,6 +1863,7 @@ class SettingsForm : Form
 
         LoadMonitors();
         Sync();
+        Baseline();
         App.Changed += OnAppChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
     }
@@ -2073,6 +2091,26 @@ class SettingsForm : Form
     // With no preset applied there is nothing to save against, so the button stays away.
     public bool Dirty { get { return App.S != null && applied != null && !applied.Matches(App.S); } }
 
+    // What "unchanged" means the moment the window opens. Without this nothing has been applied yet,
+    // so `applied` is null, Dirty can never be true and Save Preset never appears - which is exactly
+    // what happens if you open Settings and move a slider without first choosing a preset.
+    // If the live settings already equal a preset, that preset becomes the baseline (so Overwrite has
+    // a target); otherwise the current values become an unnamed baseline and only Save As New is offered.
+    public void Baseline()
+    {
+        activeIndex = -1; activePreset = null; applied = null;
+        for (int i = 0; i < presets.Count; i++)
+        {
+            if (presets[i].Matches(App.S))
+            {
+                activeIndex = i; activePreset = presets[i].Name; applied = presets[i].Clone();
+                break;
+            }
+        }
+        if (applied == null) applied = Preset.Capture("");
+        UpdateSave();
+    }
+
     public bool SaveButtonWanted { get { return saveWanted; } }
     public List<Preset> Presets { get { return presets; } }
     public string ActivePresetName { get { return activePreset; } }
@@ -2091,12 +2129,13 @@ class SettingsForm : Form
 
     void ShowSaveDialog()
     {
-        if (applied == null || activeIndex < 0 || activeIndex >= presets.Count) return;
+        if (applied == null) return;   // Baseline() always sets one; guard anyway
+        bool hasTarget = activeIndex >= 0 && activeIndex < presets.Count;
         if (presetMenu != null && !presetMenu.IsDisposed) presetMenu.Close();
         SaveChoice choice;
-        using (var d = new SavePresetDialog(presets[activeIndex].Name))
+        using (var d = new SavePresetDialog(hasTarget ? presets[activeIndex].Name : null))
         {
-            d.OnOverwrite = delegate { return OverwriteActive(); };
+            if (hasTarget) d.OnOverwrite = delegate { return OverwriteActive(); };
             if (d.ShowDialog(this) != DialogResult.OK) return;   // Cancel / Escape: nothing written
             choice = d.Choice;
         }
