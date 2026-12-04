@@ -588,9 +588,9 @@ class Preset
         {
             Name = "DrGekoz",
             CursorStrength = 90, CursorShutterMs = 34, CursorMinSpeed = 400, CursorCount = 17, CursorLeadMs = 8,
-            CursorFalloff = 35, CursorPostBlur = 3, NativeCursorOpacity = 0,
+            CursorFalloff = 35, CursorPostBlur = 3, NativeCursorOpacity = 41,
             WindowStrength = 32, WindowShutterMs = 41, WindowMinSpeed = 400, WindowCopies = 7, WindowLeadMs = 0,
-            WindowFalloff = 35, WindowPostBlur = 4, WindowOnTop = true
+            WindowFalloff = 35, WindowPostBlur = 1, WindowOnTop = true
         });
         list.Add(new Preset
         {
