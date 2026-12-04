@@ -292,7 +292,7 @@ class Settings
     public int NativeCursorOpacity = 100; // 0..100 %: 100 = real pointer visible and every copy post-blurred
     public int CursorFalloff = 0;         // opacity falloff exponent x100 (0 = every copy the same alpha)
     public int WindowFalloff = 0;         // same, window trail
-    public int CursorPostBlur = 0;        // gaussian blur applied per copy, px (0 = off, max 20)
+    public int CursorPostBlur = 0;        // gaussian blur applied per copy, px (0 = off, max 4)
     public int WindowPostBlur = 0;        // same, window trail
     public bool WindowOnTop = false;      // paint the window-trail copies OVER the dragged window
 
@@ -301,8 +301,8 @@ class Settings
     {
         CursorFalloff = CursorFalloff < 0 ? 0 : (CursorFalloff > 250 ? 250 : CursorFalloff);
         WindowFalloff = WindowFalloff < 0 ? 0 : (WindowFalloff > 250 ? 250 : WindowFalloff);
-        CursorPostBlur = CursorPostBlur < 0 ? 0 : (CursorPostBlur > 20 ? 20 : CursorPostBlur);
-        WindowPostBlur = WindowPostBlur < 0 ? 0 : (WindowPostBlur > 20 ? 20 : WindowPostBlur);
+        CursorPostBlur = CursorPostBlur < 0 ? 0 : (CursorPostBlur > 4 ? 4 : CursorPostBlur);
+        WindowPostBlur = WindowPostBlur < 0 ? 0 : (WindowPostBlur > 4 ? 4 : WindowPostBlur);
         NativeCursorOpacity = NativeCursorOpacity < 0 ? 0 : (NativeCursorOpacity > 100 ? 100 : NativeCursorOpacity);
         MinSpeed = minSpeed;
         WindowMinSpeed = windowMinSpeed;
@@ -522,8 +522,8 @@ class Settings
                 case "windowminspeed": if (ok) s.WindowMinSpeed = n; break;
                 case "cursorfalloff": if (ok) s.CursorFalloff = n; break;
                 case "windowfalloff": if (ok) s.WindowFalloff = n; break;
-                case "cursorpostblur": if (ok) s.CursorPostBlur = n; break;
-                case "windowpostblur": if (ok) s.WindowPostBlur = n; break;
+                case "cursorpostblur": if (ok) s.CursorPostBlur = n < 0 ? 0 : (n > 4 ? 4 : n); break;
+                case "windowpostblur": if (ok) s.WindowPostBlur = n < 0 ? 0 : (n > 4 ? 4 : n); break;
                 case "nativecursoropacity": if (ok) s.NativeCursorOpacity = n; break;
                 case "windowontop": s.WindowOnTop = v != "0" && v.ToLowerInvariant() != "false"; break;
             }
@@ -570,7 +570,7 @@ class Settings
             "; Copies used to draw the smear (more = smoother)\r\nCount=" + Count + "\r\n" +
             "; Only blur above this speed in px/s (slow moves stay sharp). Minimum 400\r\nMinSpeed=" + MinSpeed + "\r\n" +
             "; How much each copy fades towards the tail of the smear, 0-250 % (0 = every copy the same)\r\nCursorFalloff=" + CursorFalloff + "\r\n" +
-            "; Gaussian blur applied to each trail copy, px (0 = off, 20 = softest)\r\nCursorPostBlur=" + CursorPostBlur + "\r\n" +
+            "; Gaussian blur applied to each trail copy, px (0 = off, 4 = softest)\r\nCursorPostBlur=" + CursorPostBlur + "\r\n" +
             "; Opacity of your real pointer, 0-100 %. 100 = normal; below 100 the pointer is hidden and a\r\n" +
             "; sharp copy is drawn in its place while the trail is on screen\r\nNativeCursorOpacity=" + NativeCursorOpacity + "\r\n" +
             "; Circle mode only: size in px at 100% scaling, and colour\r\nSize=" + Size + "\r\nColor=" + Color + "\r\n" +

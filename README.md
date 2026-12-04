@@ -48,6 +48,18 @@ Settings live in `~/Library/Application Support/MotionBlurCursor/settings.ini`. 
   - **Detect all** reads every monitor's rate at once, and **Defaults** clears your overrides and
     derives the ideal timing for each monitor from the table further down. The diagram scales to
     fit any monitor layout; drag to pan and use the scroll wheel to zoom if you want a closer look.
+  - **Opacity falloff** shapes each copy's alpha, from flat (off) to a steep tail, so the smear can
+    fade away instead of ending in a hard edge.
+  - **Post-blur** (0–4 px) gaussian-blurs each copy, for a softer, more diffuse smear.
+  - **Native cursor opacity** below 100% hides the real pointer while the smear is drawing and puts
+    a sharp, unblurred copy in its place at that opacity. At 100% the real pointer is used and every
+    copy is post-blurred.
+  - **Paint on top of window** draws the window copies over the dragged window instead of behind it,
+    so the window's own contents appear to smear too.
+  - **Presets** (footer of the Settings window): Amith John (dev), DrGekoz, Silk, Phantom, Snap and
+    Vapour. A **Save Preset** button appears as soon as a slider no longer matches the active preset,
+    offering **Overwrite** or **Save As New**. Your presets are stored in `presets.ini` next to the
+    executable, so they survive restarts; delete a section to fall back to the shipped values.
   - Separate switches for **cursor blur** and **window blur**, plus **Launch at startup** and **Pause in fullscreen**.
   - Sliders for each trail: **Strength**, **Blur length**, **Min. speed** (slow moves stay sharp), **Smoothness**, and **Gap fix**.
   - The **On / Paused** switch at the top turns everything off (and is remembered after a restart).
@@ -71,8 +83,14 @@ Everything below can be changed in the Settings window. The file is only needed 
 | `WindowLeadMs` | `0` | Predict ahead for windows (not needed: windows and their blur are drawn in the same frame) |
 | `PauseInFullscreen` | `1` | Turn the effect off while a fullscreen app/game is in front |
 | `CursorBlur` | `1` | Cursor smear on/off |
-| `MinSpeed` | `600` | Only blur the cursor above this speed (px/s), so slow moves stay sharp. 0 = always |
-| `WindowMinSpeed` | `400` | Same for dragged windows |
+| `MinSpeed` | `600` | Only blur the cursor above this speed (px/s), so slow moves stay sharp. Range 400–3000 |
+| `WindowMinSpeed` | `400` | Same for dragged windows. Range 400–3000 |
+| `CursorFalloff` | `0` | Opacity-falloff exponent ×100 for the cursor trail (0 = every copy equal, 250 = 2.50) |
+| `WindowFalloff` | `0` | Same for the window trail |
+| `CursorPostBlur` | `0` | Gaussian blur applied to each cursor copy, px (0 = off, max 4) |
+| `WindowPostBlur` | `0` | Same for window copies (0–4) |
+| `NativeCursorOpacity` | `100` | Below 100 hides the real pointer while drawing and draws a sharp copy at that opacity |
+| `WindowOnTop` | `0` | 1 = window copies are painted over the dragged window, so its contents smear too |
 | `RefreshHz` | `240` | Your display refresh rate (set by the Settings window, which derives the timing from it) |
 | `MonHz.<device>` | *(none)* | Per-monitor refresh rate, one line per monitor, e.g. `MonHz.\\.\DISPLAY1=180`. Delete a line and that monitor auto-detects. Written by **Detect** / **Detect all** |
 | `Enabled` | `1` | Master switch (0 = paused) |
@@ -122,6 +140,8 @@ The exe is written to `dist\Blurr.exe`.
 These are known and on the list. They'll be fixed in a future version:
 
 - [x] **Smear looks slightly rotated when moving in circles.** The look-ahead now follows the curve instead of a straight tangent.
+- [x] **Smear size vs a large pointer.** Copies are now scaled to the cursor size set in Windows, and the
+      replacement pointer used by *Native cursor opacity* is genuinely transparent.
 - [ ] **"Shake to locate" (macOS) / enlarged cursor looks bad.** When the cursor grows while you shake the mouse, the trail doesn't follow the size change cleanly.
 - [x] **Better icons.** New app icon and tray / menu bar icon.
 - [x] **Refresh-rate picker (Windows).** 60 / 120 / 144 / 165 / 240 Hz in the Settings window.

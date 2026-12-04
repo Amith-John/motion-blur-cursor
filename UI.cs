@@ -587,10 +587,10 @@ class Preset
         list.Add(new Preset
         {
             Name = "DrGekoz",
-            CursorStrength = 90, CursorShutterMs = 33, CursorMinSpeed = 600, CursorCount = 17, CursorLeadMs = 6,
-            CursorFalloff = 49, CursorPostBlur = 2, NativeCursorOpacity = 100,
-            WindowStrength = 58, WindowShutterMs = 21, WindowMinSpeed = 400, WindowCopies = 8, WindowLeadMs = 0,
-            WindowFalloff = 0, WindowPostBlur = 2, WindowOnTop = true
+            CursorStrength = 90, CursorShutterMs = 34, CursorMinSpeed = 400, CursorCount = 17, CursorLeadMs = 8,
+            CursorFalloff = 35, CursorPostBlur = 3, NativeCursorOpacity = 0,
+            WindowStrength = 32, WindowShutterMs = 41, WindowMinSpeed = 400, WindowCopies = 7, WindowLeadMs = 0,
+            WindowFalloff = 35, WindowPostBlur = 4, WindowOnTop = true
         });
         list.Add(new Preset
         {
@@ -604,9 +604,9 @@ class Preset
         {
             Name = "Phantom",
             CursorStrength = 35, CursorShutterMs = 45, CursorMinSpeed = 900, CursorCount = 30, CursorLeadMs = 12,
-            CursorFalloff = 120, CursorPostBlur = 9, NativeCursorOpacity = 45,
+            CursorFalloff = 120, CursorPostBlur = 4, NativeCursorOpacity = 45,
             WindowStrength = 22, WindowShutterMs = 40, WindowMinSpeed = 400, WindowCopies = 10, WindowLeadMs = 0,
-            WindowFalloff = 120, WindowPostBlur = 8, WindowOnTop = true
+            WindowFalloff = 120, WindowPostBlur = 4, WindowOnTop = true
         });
         list.Add(new Preset
         {
@@ -620,9 +620,9 @@ class Preset
         {
             Name = "Vapour",
             CursorStrength = 60, CursorShutterMs = 40, CursorMinSpeed = 800, CursorCount = 26, CursorLeadMs = 14,
-            CursorFalloff = 200, CursorPostBlur = 16, NativeCursorOpacity = 30,
+            CursorFalloff = 200, CursorPostBlur = 4, NativeCursorOpacity = 30,
             WindowStrength = 26, WindowShutterMs = 38, WindowMinSpeed = 400, WindowCopies = 9, WindowLeadMs = 0,
-            WindowFalloff = 200, WindowPostBlur = 14, WindowOnTop = true
+            WindowFalloff = 200, WindowPostBlur = 4, WindowOnTop = true
         });
         return list;
     }
@@ -717,7 +717,7 @@ static class PresetStore
             case "cursorcount": if (num) p.CursorCount = Clamp(n, 4, 40); break;
             case "cursorleadms": if (num) p.CursorLeadMs = Clamp(n, 0, 20); break;
             case "cursorfalloff": if (num) p.CursorFalloff = Clamp(n, 0, 250); break;
-            case "cursorpostblur": if (num) p.CursorPostBlur = Clamp(n, 0, 20); break;
+            case "cursorpostblur": if (num) p.CursorPostBlur = Clamp(n, 0, 4); break;
             case "nativecursoropacity": if (num) p.NativeCursorOpacity = Clamp(n, 0, 100); break;
             case "windowstrength": if (num) p.WindowStrength = Clamp(n, 5, 90); break;
             case "windowshutterms": if (num) p.WindowShutterMs = Clamp(n, 8, 60); break;
@@ -725,7 +725,7 @@ static class PresetStore
             case "windowcopies": if (num) p.WindowCopies = Clamp(n, 2, 16); break;
             case "windowleadms": if (num) p.WindowLeadMs = Clamp(n, 0, 20); break;
             case "windowfalloff": if (num) p.WindowFalloff = Clamp(n, 0, 250); break;
-            case "windowpostblur": if (num) p.WindowPostBlur = Clamp(n, 0, 20); break;
+            case "windowpostblur": if (num) p.WindowPostBlur = Clamp(n, 0, 4); break;
             case "windowontop": p.WindowOnTop = val != "0" && val.ToLowerInvariant() != "false"; break;
         }
     }
@@ -1819,7 +1819,7 @@ class SettingsForm : Form
         cLead = AddSlider(CX, CY, 4, CW, "Gap fix (look-ahead)", " ms", 0, 20, v => App.S.LeadMs = v);
         cFalloff = AddSlider(CX, CY, 5, CW, "Opacity falloff", " %", 0, 250, v => App.S.CursorFalloff = v);
         cFalloff.ZeroText = "Off";
-        cPost = AddSlider(CX, CY, 6, CW, "Post-blur", " px", 0, 20, v => App.S.CursorPostBlur = v);
+        cPost = AddSlider(CX, CY, 6, CW, "Post-blur", " px", 0, 4, v => App.S.CursorPostBlur = v);
         cPost.ZeroText = "Off";
         cNative = AddSlider(CX, CY, 7, CW, "Native cursor opacity", " %", 0, 100, v => App.S.NativeCursorOpacity = v);
 
@@ -1832,7 +1832,7 @@ class SettingsForm : Form
         wLead = AddSlider(WX, CY, 4, WW, "Gap fix (look-ahead)", " ms", 0, 20, v => App.S.WindowLeadMs = v);
         wFalloff = AddSlider(WX, CY, 5, WW, "Opacity falloff", " %", 0, 250, v => App.S.WindowFalloff = v);
         wFalloff.ZeroText = "Off";
-        wPost = AddSlider(WX, CY, 6, WW, "Post-blur", " px", 0, 20, v => App.S.WindowPostBlur = v);
+        wPost = AddSlider(WX, CY, 6, WW, "Post-blur", " px", 0, 4, v => App.S.WindowPostBlur = v);
         wPost.ZeroText = "Off";
 
         // Below the window sliders (last one ends at CY+422): a labelled toggle row, same visual
