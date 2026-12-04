@@ -1315,7 +1315,7 @@ class SettingsForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Theme.Bg; ForeColor = Theme.Text;
         DoubleBuffered = true;
-        ClientSize = new Size(Theme.P(1340), Theme.P(948));
+        ClientSize = new Size(Theme.P(1340), Theme.P(816));
         KeyPreview = true;
 
         // Header: master on/off
@@ -1360,7 +1360,7 @@ class SettingsForm : Form
         // --- Middle and right columns: Cursor trail and Window trail sit side by side ---
         // 8 and 7 slider rows at a 52 px pitch: 58 + 8*52 = 474 <= CH, and the Window card's
         // extra toggle row (436..496) still fits with 18 px to spare.
-        const int CX = 456, CW = 420, WX = 896, WW = 420, CY = 92, CH = 514;
+        const int CX = 456, CW = 420, WX = 896, WW = 420, CY = 92, CH = 584;
         AddCard(CX, CY, CW, CH, "\ue962", "Cursor trail", "Changes apply instantly", () => !App.Paused && App.S.CursorBlur);
         cStrength = AddSlider(CX, CY, 0, CW, "Strength", "%", 5, 90, v => App.S.Strength = v);
         cShutter = AddSlider(CX, CY, 1, CW, "Blur length", " ms", 8, 60, v => App.S.ShutterMs = v);
@@ -1391,19 +1391,19 @@ class SettingsForm : Form
         // (378 px) would run under the switch (only 316 px is free beside it).
         wtRow = new RowInfo
         {
-            R = Rc(WX + 20, CY + 436, WW - 40, 60), TextOnly = true,
+            R = Rc(WX + 20, CY + 499, WW - 40, 60), TextOnly = true,
             Title = "Paint on top of window",
             Desc = "Copies draw over the dragged window,\nso its contents blur too",
             Active = () => !App.Paused && App.S.WindowBlur
         };
-        windowTopSw = new ToggleSwitch { Location = new Point(Theme.P(WX + WW - 20 - 44), Theme.P(CY + 436 + 12)) };
+        windowTopSw = new ToggleSwitch { Location = new Point(Theme.P(WX + WW - 20 - 44), Theme.P(CY + 499 + 12)) };
         windowTopSw.Toggled += (s, e) => { App.S.WindowOnTop = windowTopSw.On; App.Commit(); };
         Controls.Add(windowTopSw);
 
         // --- Footer band (drawn in OnPaint): version, licence, presets, repo ---
-        presetBtn = new PillButton { Text = "Presets", Bounds = Rc(948, 856, 168, 36) };
+        presetBtn = new PillButton { Text = "Presets", Bounds = Rc(948, 724, 168, 36) };
         presetBtn.Click += (s, e) => ShowPresetMenu();
-        github = new PillButton { Text = "View on GitHub", Primary = true, Bounds = Rc(1128, 856, 168, 36) };
+        github = new PillButton { Text = "View on GitHub", Primary = true, Bounds = Rc(1128, 724, 168, 36) };
         github.Click += (s, e) => App.OpenUrl(App.Repo);
         Controls.Add(presetBtn); Controls.Add(github);
 
@@ -1453,7 +1453,7 @@ class SettingsForm : Form
     // no card is ever left with dead space, at any monitor count, layout or DPI.
     void LayoutMonitorColumn()
     {
-        const int LX = 24, LW = 412, TOP = 92, COL_BOTTOM = 804, PAD = 20;
+        const int LX = 24, LW = 412, TOP = 92, COL_BOTTOM = 676, PAD = 20;
         int pad = Theme.P(PAD), left = Theme.P(LX), cardW = Theme.P(LW), mapW = cardW - 2 * pad;
         int top = Theme.P(TOP), bottom = Theme.P(COL_BOTTOM);
 
@@ -1650,7 +1650,7 @@ class SettingsForm : Form
 
     Slider AddSlider(int cx, int cy, int row, int cw, string label, string suffix, int min, int max, Action<int> apply)
     {
-        var sl = new Slider { Label = label, Suffix = suffix, Min = min, Max = max, Bounds = Rc(cx + 20, cy + 58 + row * 52, cw - 40, 52) };
+        var sl = new Slider { Label = label, Suffix = suffix, Min = min, Max = max, Bounds = Rc(cx + 20, cy + 58 + row * 63, cw - 40, 52) };
         sl.ValueChanged += (s, e) =>
         {
             if (syncing) return;
@@ -1771,7 +1771,7 @@ class SettingsForm : Form
 
     void DrawFooter(Graphics g)
     {
-        var r = Rc(24, 824, 1292, 100);
+        var r = Rc(24, 692, 1292, 100);
         Theme.Fill(g, Theme.Card, r, Theme.P(8));
         Theme.Stroke(g, Theme.CardBorder, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.P(8), 1);
         Theme.Draw(g, "Blurr " + App.Version, rowTitle, Theme.Text, r.X + Theme.P(20), r.Y + Theme.P(22));
