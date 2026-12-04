@@ -816,7 +816,10 @@ static class SysCursor
         {
             int n = 32, bytes = n / 8; // 1bpp: 32 rows of 4 bytes
             var and = new byte[n * bytes];
-            for (int i = 0; i < and.Length; i++) and[i] = 1;
+            // AND bit 1 + XOR bit 0 = leave the screen alone. Every BIT must be set: writing 0x01
+            // per byte only clears one bit in eight, which paints the other seven BLACK - a solid
+            // black cursor that reads as black bars behind the pointer.
+            for (int i = 0; i < and.Length; i++) and[i] = 0xFF;
             var xor = new byte[n * bytes];
             IntPtr h = N.CreateCursor(N.GetModuleHandle(IntPtr.Zero), 0, 0, n, n, and, xor);
             if (h == IntPtr.Zero) return false;
