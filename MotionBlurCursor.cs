@@ -319,6 +319,27 @@ class Settings
     }
 
     // Per-copy alpha after falloff, rounded to a byte. 0 means "do not draw", as in 1.3.0.
+    // Alpha (0..255) of the sharp head copy that stands in for the blanked pointer. The slider IS
+    // this copy's opacity: it is drawn at full brightness, not at the faint smear alpha, so 99% looks
+    // like the real cursor and 50% is a half-transparent one.
+    public static byte HeadAlpha(int nativeOpacity)
+    {
+        int o = nativeOpacity < 0 ? 0 : (nativeOpacity > 100 ? 100 : nativeOpacity);
+        return (byte)Math.Round(255 * (o / 100.0));
+    }
+
+    // Alpha for copy i of the cursor trail. The head copy (i == 0 while the real pointer is blanked) is
+    // drawn at full brightness with its opacity coming from the slider, and it ignores the dist cut -
+    // that cut exists to drop the copy sitting on the visible pointer, and the head IS the pointer.
+    public static byte CopyAlpha(bool isHead, int nativeOpacity, byte copyA, int i, int n, int falloff,
+                                 bool cursorOff, double dist)
+    {
+        if (cursorOff) return 0;   // paused or cursor blur switched off: draw nothing, head included
+        if (isHead) return HeadAlpha(nativeOpacity);
+        if (dist < 1.0) return 0;
+        return ApplyFalloff(copyA, i, n, falloff);
+    }
+
     public static byte ApplyFalloff(byte copyA, int i, int n, int falloff)
     {
         if (falloff <= 0 || n <= 1 || i <= 0) return copyA;
@@ -1333,15 +1354,15 @@ class Renderer
                 for (int i = 0; i < nCopies; i++)
                 {
                     double dx = px[i] - p.X, dy = py[i] - p.Y, dist = Math.Sqrt(dx * dx + dy * dy);
-                    byte a = (cursorOff || dist < 1.0)
-                        ? (byte)0
-                        : Settings.ApplyFalloff(copyA, i, nCopies, F.CursorFalloff);
-                    // Copy 0 stands in for the hidden pointer, so it carries the pointer's opacity.
-                    if (a > 0 && i == 0 && F.NativeCursorOpacity < 100)
-                    {
-                        int v = (int)Math.Round(a * (F.NativeCursorOpacity / 100.0));
-                        a = v <= 0 ? (byte)0 : (byte)v;
-                    }
+                    // Copy 0 stands in for the blanked pointer, so it is drawn at FULL brightness with
+                    // its alpha taken from the slider alone, and it is exempt from the "dist < 1.0" cut
+                    // below - that cut exists to drop the copy sitting on top of the visible pointer, and
+                    // copy 0 IS the pointer here. Applying it zeroed the head at every normal speed, so
+                    // the effect read as a straight on/off switch: 100% showed the real cursor, 99% showed
+                    // nothing at all. ApplyContent keeps copy 0 unblurred at the same time.
+                    bool isHead = i == 0 && F.NativeCursorOpacity < 100 && !cursorOff && copyA > 0;
+                    byte a = Settings.CopyAlpha(isHead, F.NativeCursorOpacity, copyA, i, nCopies,
+                                                F.CursorFalloff, cursorOff, dist);
                     // (checked after every multiplier: a copy already on screen must still be told to
                     // go to 0, or the last frame it was visible at stays painted)
                     if (a == 0 && curAlpha[i] == 0) continue;
@@ -1359,7 +1380,9 @@ class Renderer
                 // still, or we are paused, the real cursor goes back - a blank pointer with nothing under it
                 // is the one failure this app cannot ship. Hide()/Restore() are cheap no-ops when already in
                 // that state, so this costs one bool compare per frame.
-                bool wantBlank = F.NativeCursorOpacity < 100 && !off && F.CursorBlur && F.Mode == "cursor" && copyA > 0;
+                // ...and never at 0%: there would be nothing to draw in its place.
+                bool wantBlank = F.NativeCursorOpacity > 0 && F.NativeCursorOpacity < 100 && !off
+                                 && F.CursorBlur && F.Mode == "cursor" && copyA > 0;
                 if (wantBlank) SysCursor.Hide();
                 else SysCursor.Restore();
 
