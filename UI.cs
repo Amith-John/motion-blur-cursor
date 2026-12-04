@@ -195,7 +195,7 @@ static class App
     public static Renderer R;
     public static NotifyIcon Tray;
     public static event Action Changed;
-    public const string Version = "1.3.0";
+    public const string Version = "1.4.0";
     public const string Repo = "https://github.com/Amith-John/motion-blur-cursor";
 
     static Thread worker;
@@ -453,6 +453,234 @@ class TrayMenu : Form
     }
 
     protected override void Dispose(bool disposing) { if (disposing) { font.Dispose(); icon.Dispose(); } base.Dispose(disposing); }
+}
+
+// ---------------------------------------------------------------------------------------------
+// One named look. Every value a preset owns lives here (and nowhere else) so presets can later be
+// captured, appended, removed and renamed at runtime without touching the menu code: the popup
+// indexes this list, the picker hands back an index, and ApplyPreset() reads it fresh each time.
+class Preset
+{
+    public string Name;
+    public int CursorStrength, CursorShutterMs, CursorMinSpeed, CursorCount, CursorLeadMs,
+               CursorFalloff, CursorPostBlur, NativeCursorOpacity,
+               WindowStrength, WindowShutterMs, WindowMinSpeed, WindowCopies, WindowLeadMs,
+               WindowFalloff, WindowPostBlur;
+    public bool WindowOnTop;
+
+    public Preset() { }
+
+    public Preset Clone() { return (Preset)MemberwiseClone(); }
+
+    // Write this look onto the live settings. Mode / Size / Color / Enabled / CursorBlur /
+    // WindowBlur / PauseInFullscreen / MonitorHz are deliberately not preset values.
+    public void Apply()
+    {
+        Settings s = App.S;
+        if (s == null) return;
+        s.Strength = CursorStrength;
+        s.ShutterMs = CursorShutterMs;
+        s.MinSpeed = CursorMinSpeed;
+        s.Count = CursorCount;
+        s.LeadMs = CursorLeadMs;
+        s.CursorFalloff = CursorFalloff;
+        s.CursorPostBlur = CursorPostBlur;
+        s.NativeCursorOpacity = NativeCursorOpacity;
+        s.WindowStrength = WindowStrength;
+        s.WindowShutterMs = WindowShutterMs;
+        s.WindowMinSpeed = WindowMinSpeed;
+        s.WindowCopies = WindowCopies;
+        s.WindowLeadMs = WindowLeadMs;
+        s.WindowFalloff = WindowFalloff;
+        s.WindowPostBlur = WindowPostBlur;
+        s.WindowOnTop = WindowOnTop;
+    }
+
+    // Read the live settings back out into a preset of this name (the "Save Preset" follow-up).
+    public static Preset Capture(string name)
+    {
+        var p = new Preset();
+        p.Name = name;
+        Settings s = App.S;
+        if (s == null) return p;
+        p.CursorStrength = s.Strength;
+        p.CursorShutterMs = s.ShutterMs;
+        p.CursorMinSpeed = s.MinSpeed;
+        p.CursorCount = s.Count;
+        p.CursorLeadMs = s.LeadMs;
+        p.CursorFalloff = s.CursorFalloff;
+        p.CursorPostBlur = s.CursorPostBlur;
+        p.NativeCursorOpacity = s.NativeCursorOpacity;
+        p.WindowStrength = s.WindowStrength;
+        p.WindowShutterMs = s.WindowShutterMs;
+        p.WindowMinSpeed = s.WindowMinSpeed;
+        p.WindowCopies = s.WindowCopies;
+        p.WindowLeadMs = s.WindowLeadMs;
+        p.WindowFalloff = s.WindowFalloff;
+        p.WindowPostBlur = s.WindowPostBlur;
+        p.WindowOnTop = s.WindowOnTop;
+        return p;
+    }
+
+    // The six shipped looks, in the order the popup lists them.
+    public static List<Preset> BuiltIn()
+    {
+        var list = new List<Preset>();
+        list.Add(new Preset
+        {
+            Name = "Amith John (dev)",
+            CursorStrength = 45, CursorShutterMs = 25, CursorMinSpeed = 600, CursorCount = 20, CursorLeadMs = 6,
+            CursorFalloff = 0, CursorPostBlur = 0, NativeCursorOpacity = 100,
+            WindowStrength = 25, WindowShutterMs = 17, WindowMinSpeed = 400, WindowCopies = 8, WindowLeadMs = 0,
+            WindowFalloff = 0, WindowPostBlur = 0, WindowOnTop = false
+        });
+        list.Add(new Preset
+        {
+            Name = "DrGekoz",
+            CursorStrength = 90, CursorShutterMs = 34, CursorMinSpeed = 1800, CursorCount = 22, CursorLeadMs = 8,
+            CursorFalloff = 35, CursorPostBlur = 7, NativeCursorOpacity = 70,
+            WindowStrength = 32, WindowShutterMs = 41, WindowMinSpeed = 400, WindowCopies = 7, WindowLeadMs = 0,
+            WindowFalloff = 35, WindowPostBlur = 7, WindowOnTop = true
+        });
+        list.Add(new Preset
+        {
+            Name = "Silk",
+            CursorStrength = 55, CursorShutterMs = 28, CursorMinSpeed = 700, CursorCount = 24, CursorLeadMs = 10,
+            CursorFalloff = 60, CursorPostBlur = 4, NativeCursorOpacity = 85,
+            WindowStrength = 30, WindowShutterMs = 22, WindowMinSpeed = 450, WindowCopies = 10, WindowLeadMs = 0,
+            WindowFalloff = 60, WindowPostBlur = 4, WindowOnTop = false
+        });
+        list.Add(new Preset
+        {
+            Name = "Phantom",
+            CursorStrength = 35, CursorShutterMs = 45, CursorMinSpeed = 900, CursorCount = 30, CursorLeadMs = 12,
+            CursorFalloff = 120, CursorPostBlur = 9, NativeCursorOpacity = 45,
+            WindowStrength = 22, WindowShutterMs = 40, WindowMinSpeed = 400, WindowCopies = 10, WindowLeadMs = 0,
+            WindowFalloff = 120, WindowPostBlur = 8, WindowOnTop = true
+        });
+        list.Add(new Preset
+        {
+            Name = "Snap",
+            CursorStrength = 70, CursorShutterMs = 14, CursorMinSpeed = 1200, CursorCount = 12, CursorLeadMs = 8,
+            CursorFalloff = 20, CursorPostBlur = 0, NativeCursorOpacity = 100,
+            WindowStrength = 28, WindowShutterMs = 12, WindowMinSpeed = 600, WindowCopies = 6, WindowLeadMs = 0,
+            WindowFalloff = 20, WindowPostBlur = 0, WindowOnTop = false
+        });
+        list.Add(new Preset
+        {
+            Name = "Vapour",
+            CursorStrength = 60, CursorShutterMs = 40, CursorMinSpeed = 800, CursorCount = 26, CursorLeadMs = 14,
+            CursorFalloff = 200, CursorPostBlur = 16, NativeCursorOpacity = 30,
+            WindowStrength = 26, WindowShutterMs = 38, WindowMinSpeed = 400, WindowCopies = 9, WindowLeadMs = 0,
+            WindowFalloff = 200, WindowPostBlur = 14, WindowOnTop = true
+        });
+        return list;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Preset picker: the same dark rounded popup as the tray menu, anchored above the Presets pill.
+// It indexes the list it is handed, so entries appended at runtime show up on the next repaint.
+class PresetMenu : Form
+{
+    [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr h);
+
+    readonly List<Preset> items;
+    readonly Action<int> pick;
+    readonly List<Rectangle> rects = new List<Rectangle>();
+    int hover = -1;
+    readonly Font font = Theme.Ui(14);
+
+    public PresetMenu(List<Preset> source, Action<int> onPick)
+    {
+        items = source;
+        pick = onPick;
+        FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true;
+        StartPosition = FormStartPosition.Manual; BackColor = Theme.MenuBg; KeyPreview = true;
+        AutoScaleMode = AutoScaleMode.None;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+
+        int pad = Theme.P(6), y = pad, w = Theme.P(196), ih = Theme.P(34);
+        for (int i = 0; i < items.Count; i++) { rects.Add(new Rectangle(pad, y, w - 2 * pad, ih)); y += ih; }
+        ClientSize = new Size(w, y + pad);
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get { var cp = base.CreateParams; cp.ExStyle |= 0x80; return cp; } // WS_EX_TOOLWINDOW: no Alt+Tab entry
+    }
+
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.RoundPopup(Handle, Theme.MenuSep); }
+
+    // Right-aligned to the pill and sitting above it; hangs below when there is no room above and
+    // never leaves the working area. Pulled out so the geometry can be asserted headlessly.
+    public static Point AnchorFor(Rectangle anchor, Size size, Rectangle wa, int gap)
+    {
+        int x = anchor.Right - size.Width;
+        int y = anchor.Top - gap - size.Height;
+        if (y < wa.Top) y = anchor.Bottom + gap;
+        if (y + size.Height > wa.Bottom) y = Math.Max(wa.Top, wa.Bottom - size.Height);
+        if (x + size.Width > wa.Right) x = wa.Right - size.Width;
+        if (x < wa.Left) x = wa.Left;
+        return new Point(x, y);
+    }
+
+    public void ShowAbove(Rectangle anchor)
+    {
+        Location = AnchorFor(anchor, Size, Screen.FromRectangle(anchor).WorkingArea, Theme.P(8));
+        Show(); Activate(); SetForegroundWindow(Handle);
+    }
+
+    protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); Close(); } // click-away
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Theme.MenuBg);
+        for (int i = 0; i < items.Count && i < rects.Count; i++)
+        {
+            Rectangle r = rects[i];
+            if (i == hover) Theme.Fill(g, Theme.MenuHover, r, Theme.P(5));
+            Theme.Draw(g, items[i].Name == null ? "" : items[i].Name, font, Theme.Text, r.X + Theme.P(10), r.Y + (r.Height - font.Height) / 2);
+        }
+    }
+
+    int HitTest(Point p)
+    {
+        for (int i = 0; i < rects.Count && i < items.Count; i++) if (rects[i].Contains(p)) return i;
+        return -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) { int h = HitTest(e.Location); if (h != hover) { hover = h; Invalidate(); } }
+    protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); }
+    protected override void OnMouseUp(MouseEventArgs e) { int h = HitTest(e.Location); if (h >= 0) Run(h); }
+
+    void Run(int i)
+    {
+        Close();
+        var t = new System.Windows.Forms.Timer { Interval = 1 };
+        t.Tick += (s, e) => { t.Stop(); t.Dispose(); if (pick != null) pick(i); };
+        t.Start();
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.Escape) { Close(); return true; }
+        if (keyData == Keys.Down || keyData == Keys.Up)
+        {
+            if (items.Count > 0)
+            {
+                int d = keyData == Keys.Down ? 1 : -1, i = hover < 0 ? (d > 0 ? -1 : 0) : hover;
+                hover = (i + d + items.Count) % items.Count;
+                Invalidate();
+            }
+            return true;
+        }
+        if (keyData == Keys.Enter && hover >= 0) { Run(hover); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    protected override void Dispose(bool disposing) { if (disposing) font.Dispose(); base.Dispose(disposing); }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1046,7 +1274,7 @@ class MonitorMap : Control
 class SettingsForm : Form
 {
     class CardInfo { public Rectangle R; public string Glyph, Title, Desc; public Func<bool> Active; }
-    class RowInfo { public Rectangle R; public string Glyph, Title, Desc; public Func<bool> Active; }
+    class RowInfo { public Rectangle R; public string Glyph, Title, Desc; public Func<bool> Active; public bool TextOnly; }
 
     readonly List<CardInfo> cards = new List<CardInfo>();
     readonly List<RowInfo> rows = new List<RowInfo>();
@@ -1056,12 +1284,22 @@ class SettingsForm : Form
     ToggleSwitch enabledSw, cursorSw, windowSw, startupSw, fullscreenSw;
     MonitorMap map;
     Slider hz;
-    PillButton detect, detectAll, defaults, reset, github;
-    Slider cStrength, cShutter, cSpeed, cCount, cLead, wStrength, wShutter, wSpeed, wCount, wLead;
+    PillButton detect, detectAll, defaults, presetBtn, github;
+    Slider cStrength, cShutter, cSpeed, cCount, cLead, cFalloff, cPost, cNative;
+    Slider wStrength, wShutter, wSpeed, wCount, wLead, wFalloff, wPost;
+    RowInfo wtRow;                 // "Paint on top of window" row inside the Window trail card
+    ToggleSwitch windowTopSw;
     CardInfo hzCard;
     MonitorInfo[] monitors = new MonitorInfo[0];
     int selIndex = -1;
     bool syncing;
+
+    // --- presets: the built-in list, plus the state the (follow-up) Save Preset button needs ---
+    readonly List<Preset> presets = Preset.BuiltIn();
+    string activePreset;           // name of the look last applied; null = hand-tuned / none
+    Preset applied;                // that look's values at the moment it was applied
+    PresetMenu presetMenu;
+    DateTime presetClosed = DateTime.MinValue;
 
     int selY;        // y of the "Monitor N of M - Hz" line, set by LayoutMonitorColumn
     CardInfo swCard; // the Switches card, stretched to fill whatever the monitor card leaves
@@ -1077,11 +1315,11 @@ class SettingsForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Theme.Bg; ForeColor = Theme.Text;
         DoubleBuffered = true;
-        ClientSize = new Size(Theme.P(900), Theme.P(948));
+        ClientSize = new Size(Theme.P(1340), Theme.P(948));
         KeyPreview = true;
 
         // Header: master on/off
-        enabledSw = AddToggle(900 - 24 - 44, 33, Theme.Bg);
+        enabledSw = AddToggle(1340 - 24 - 44, 33, Theme.Bg);
         enabledSw.Toggled += (s, e) => { App.Paused = !enabledSw.On; };
 
         // --- Left column: display refresh rate, one rate per monitor ---
@@ -1119,30 +1357,55 @@ class SettingsForm : Form
         fullscreenSw = ToggleRow(LX, ry, LW, "\ue740", "Pause in fullscreen", "Turn off while games or fullscreen apps run",
             on => App.S.PauseInFullscreen = on, () => !App.Paused);
 
-        // --- Right column ---
-        const int RX = 456, RW = 420, CY = 92, WY = 456, CH = 354;
-        AddCard(RX, CY, RW, CH, "\ue962", "Cursor trail", "Changes apply instantly", () => !App.Paused && App.S.CursorBlur);
-        cStrength = AddSlider(RX, CY, 0, RW, "Strength", "%", 5, 90, v => App.S.Strength = v);
-        cShutter = AddSlider(RX, CY, 1, RW, "Blur length", " ms", 8, 60, v => App.S.ShutterMs = v);
-        cSpeed = AddSlider(RX, CY, 2, RW, "Min. speed (slow moves stay sharp)", " px/s", 0, 3000, v => App.S.MinSpeed = v);
-        cSpeed.Step = 50; cSpeed.ZeroText = "Always";
-        cCount = AddSlider(RX, CY, 3, RW, "Smoothness", " copies", 4, 40, v => App.S.Count = v);
-        cLead = AddSlider(RX, CY, 4, RW, "Gap fix (look-ahead)", " ms", 0, 20, v => App.S.LeadMs = v);
+        // --- Middle and right columns: Cursor trail and Window trail sit side by side ---
+        // 8 and 7 slider rows at a 52 px pitch: 58 + 8*52 = 474 <= CH, and the Window card's
+        // extra toggle row (436..496) still fits with 18 px to spare.
+        const int CX = 456, CW = 420, WX = 896, WW = 420, CY = 92, CH = 514;
+        AddCard(CX, CY, CW, CH, "\ue962", "Cursor trail", "Changes apply instantly", () => !App.Paused && App.S.CursorBlur);
+        cStrength = AddSlider(CX, CY, 0, CW, "Strength", "%", 5, 90, v => App.S.Strength = v);
+        cShutter = AddSlider(CX, CY, 1, CW, "Blur length", " ms", 8, 60, v => App.S.ShutterMs = v);
+        cSpeed = AddSlider(CX, CY, 2, CW, "Min. speed (slow moves stay sharp)", " px/s", 400, 3000, v => App.S.MinSpeed = v);
+        cSpeed.Step = 50;
+        cCount = AddSlider(CX, CY, 3, CW, "Smoothness", " copies", 4, 40, v => App.S.Count = v);
+        cLead = AddSlider(CX, CY, 4, CW, "Gap fix (look-ahead)", " ms", 0, 20, v => App.S.LeadMs = v);
+        cFalloff = AddSlider(CX, CY, 5, CW, "Opacity falloff", " %", 0, 250, v => App.S.CursorFalloff = v);
+        cFalloff.ZeroText = "Off";
+        cPost = AddSlider(CX, CY, 6, CW, "Post-blur", " px", 0, 20, v => App.S.CursorPostBlur = v);
+        cPost.ZeroText = "Off";
+        cNative = AddSlider(CX, CY, 7, CW, "Native cursor opacity", " %", 0, 100, v => App.S.NativeCursorOpacity = v);
 
-        AddCard(RX, WY, RW, CH, "\ue7c4", "Window trail", "For app windows you drag", () => !App.Paused && App.S.WindowBlur);
-        wStrength = AddSlider(RX, WY, 0, RW, "Strength", "%", 5, 90, v => App.S.WindowStrength = v);
-        wShutter = AddSlider(RX, WY, 1, RW, "Blur length", " ms", 8, 60, v => App.S.WindowShutterMs = v);
-        wSpeed = AddSlider(RX, WY, 2, RW, "Min. speed (slow moves stay sharp)", " px/s", 0, 3000, v => App.S.WindowMinSpeed = v);
-        wSpeed.Step = 50; wSpeed.ZeroText = "Always";
-        wCount = AddSlider(RX, WY, 3, RW, "Smoothness", " copies", 2, 16, v => App.S.WindowCopies = v);
-        wLead = AddSlider(RX, WY, 4, RW, "Gap fix (look-ahead)", " ms", 0, 20, v => App.S.WindowLeadMs = v);
+        AddCard(WX, CY, WW, CH, "\ue7c4", "Window trail", "For app windows you drag", () => !App.Paused && App.S.WindowBlur);
+        wStrength = AddSlider(WX, CY, 0, WW, "Strength", "%", 5, 90, v => App.S.WindowStrength = v);
+        wShutter = AddSlider(WX, CY, 1, WW, "Blur length", " ms", 8, 60, v => App.S.WindowShutterMs = v);
+        wSpeed = AddSlider(WX, CY, 2, WW, "Min. speed (slow moves stay sharp)", " px/s", 400, 3000, v => App.S.WindowMinSpeed = v);
+        wSpeed.Step = 50;
+        wCount = AddSlider(WX, CY, 3, WW, "Smoothness", " copies", 2, 16, v => App.S.WindowCopies = v);
+        wLead = AddSlider(WX, CY, 4, WW, "Gap fix (look-ahead)", " ms", 0, 20, v => App.S.WindowLeadMs = v);
+        wFalloff = AddSlider(WX, CY, 5, WW, "Opacity falloff", " %", 0, 250, v => App.S.WindowFalloff = v);
+        wFalloff.ZeroText = "Off";
+        wPost = AddSlider(WX, CY, 6, WW, "Post-blur", " px", 0, 20, v => App.S.WindowPostBlur = v);
+        wPost.ZeroText = "Off";
 
-        // --- Footer band (drawn in OnPaint): version, licence, reset, repo ---
-        reset = new PillButton { Text = "Reset to defaults", Bounds = Rc(512, 856, 168, 36) };
-        reset.Click += (s, e) => Defaults();
-        github = new PillButton { Text = "View on GitHub", Primary = true, Bounds = Rc(688, 856, 168, 36) };
+        // Below the window sliders (last one ends at CY+422): a labelled toggle row, same visual
+        // language as the switch rows on the left. Two desc lines because the one-line text
+        // (378 px) would run under the switch (only 316 px is free beside it).
+        wtRow = new RowInfo
+        {
+            R = Rc(WX + 20, CY + 436, WW - 40, 60), TextOnly = true,
+            Title = "Paint on top of window",
+            Desc = "Copies draw over the dragged window,\nso its contents blur too",
+            Active = () => !App.Paused && App.S.WindowBlur
+        };
+        windowTopSw = new ToggleSwitch { Location = new Point(Theme.P(WX + WW - 20 - 44), Theme.P(CY + 436 + 12)) };
+        windowTopSw.Toggled += (s, e) => { App.S.WindowOnTop = windowTopSw.On; App.Commit(); };
+        Controls.Add(windowTopSw);
+
+        // --- Footer band (drawn in OnPaint): version, licence, presets, repo ---
+        presetBtn = new PillButton { Text = "Presets", Bounds = Rc(948, 856, 168, 36) };
+        presetBtn.Click += (s, e) => ShowPresetMenu();
+        github = new PillButton { Text = "View on GitHub", Primary = true, Bounds = Rc(1128, 856, 168, 36) };
         github.Click += (s, e) => App.OpenUrl(App.Repo);
-        Controls.Add(reset); Controls.Add(github);
+        Controls.Add(presetBtn); Controls.Add(github);
 
         LoadMonitors();
         Sync();
@@ -1163,6 +1426,7 @@ class SettingsForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        if (presetMenu != null && !presetMenu.IsDisposed) presetMenu.Close();
         App.Changed -= OnAppChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         base.OnFormClosed(e);
@@ -1326,8 +1590,42 @@ class SettingsForm : Form
         App.S.WindowStrength = 25;
         App.S.WindowCopies = 8;
         App.S.WindowLeadMs = 0;
+        // v1.4: "defaults" must also mean the flat look, or Defaults after a preset would leave
+        // its falloff / post-blur / native-cursor values behind.
+        App.S.CursorFalloff = 0;
+        App.S.WindowFalloff = 0;
+        App.S.CursorPostBlur = 0;
+        App.S.WindowPostBlur = 0;
+        App.S.NativeCursorOpacity = 100;
+        App.S.WindowOnTop = false;
         App.S.ApplyRefresh(SelHz());
         App.Commit(); Sync();
+    }
+
+    // --- presets -------------------------------------------------------------------------
+
+    // Apply by index so a later task can load extra presets into the same list.
+    public void ApplyPreset(int i)
+    {
+        if (i < 0 || i >= presets.Count) return;
+        Preset p = presets[i];
+        p.Apply();
+        activePreset = p.Name;
+        applied = p.Clone();
+        App.Commit();
+        Sync();
+        Invalidate();
+        if (IsHandleCreated && Visible) Activate();
+    }
+
+    void ShowPresetMenu()
+    {
+        if (presetMenu != null && !presetMenu.IsDisposed && presetMenu.Visible) { presetMenu.Close(); return; }
+        // The click that closed the popup (by re-activating this window) must not reopen it.
+        if ((DateTime.UtcNow - presetClosed).TotalMilliseconds < 250) return;
+        presetMenu = new PresetMenu(presets, ApplyPreset);
+        presetMenu.FormClosed += (s, e) => { presetClosed = DateTime.UtcNow; };
+        presetMenu.ShowAbove(RectangleToScreen(presetBtn.Bounds));
     }
 
     CardInfo AddCard(int x, int y, int w, int h, string glyph, string title, string desc, Func<bool> active)
@@ -1352,7 +1650,7 @@ class SettingsForm : Form
 
     Slider AddSlider(int cx, int cy, int row, int cw, string label, string suffix, int min, int max, Action<int> apply)
     {
-        var sl = new Slider { Label = label, Suffix = suffix, Min = min, Max = max, Bounds = Rc(cx + 20, cy + 58 + row * 58, cw - 40, 52) };
+        var sl = new Slider { Label = label, Suffix = suffix, Min = min, Max = max, Bounds = Rc(cx + 20, cy + 58 + row * 52, cw - 40, 52) };
         sl.ValueChanged += (s, e) =>
         {
             if (syncing) return;
@@ -1371,6 +1669,8 @@ class SettingsForm : Form
         startupSw.On = App.Startup;
         bool live = !App.Paused;
         cursorSw.Enabled = live; windowSw.Enabled = live; fullscreenSw.Enabled = live;
+        windowTopSw.On = s.WindowOnTop;
+        windowTopSw.Enabled = live && s.WindowBlur;
         SyncSliders();
         syncing = false;
         Invalidate();
@@ -1389,9 +1689,11 @@ class SettingsForm : Form
         detect.Enabled = live && sel; defaults.Enabled = live && sel;
         detectAll.Enabled = live && monitors.Length > 0;
         cStrength.Value = s.Strength; cShutter.Value = s.ShutterMs; cSpeed.Value = s.MinSpeed; cCount.Value = s.Count; cLead.Value = s.LeadMs;
+        cFalloff.Value = s.CursorFalloff; cPost.Value = s.CursorPostBlur; cNative.Value = s.NativeCursorOpacity;
         wStrength.Value = s.WindowStrength; wShutter.Value = s.WindowShutterMs; wSpeed.Value = s.WindowMinSpeed; wCount.Value = s.WindowCopies; wLead.Value = s.WindowLeadMs;
-        foreach (var c in new[] { cStrength, cShutter, cSpeed, cCount, cLead }) c.Enabled = !App.Paused && s.CursorBlur;
-        foreach (var c in new[] { wStrength, wShutter, wSpeed, wCount, wLead }) c.Enabled = !App.Paused && s.WindowBlur;
+        wFalloff.Value = s.WindowFalloff; wPost.Value = s.WindowPostBlur;
+        foreach (var c in new[] { cStrength, cShutter, cSpeed, cCount, cLead, cFalloff, cPost, cNative }) c.Enabled = !App.Paused && s.CursorBlur;
+        foreach (var c in new[] { wStrength, wShutter, wSpeed, wCount, wLead, wFalloff, wPost }) c.Enabled = !App.Paused && s.WindowBlur;
         syncing = was;
     }
 
@@ -1409,6 +1711,7 @@ class SettingsForm : Form
 
         foreach (var c in cards) DrawCard(g, c);
         foreach (var r in rows) DrawRow(g, r);
+        if (wtRow != null) DrawRow(g, wtRow);
         DrawFooter(g);
     }
 
@@ -1457,14 +1760,18 @@ class SettingsForm : Form
     {
         bool active = r.Active == null || r.Active();
         Color tc = active ? Theme.Text : Theme.Dim, sc = active ? Theme.Sub : Theme.Dim;
-        Theme.DrawGlyph(g, r.Glyph, glyphFont, tc, r.R.X + Theme.P(20), r.R.Y + (r.R.Height - glyphFont.Height) / 2 + Theme.P(1));
-        Theme.Draw(g, r.Title, rowTitle, tc, r.R.X + Theme.P(56), r.R.Y + Theme.P(2));
-        Theme.Draw(g, r.Desc, rowDesc, sc, r.R.X + Theme.P(56), r.R.Y + Theme.P(23));
+        int tx = r.R.X + (r.TextOnly ? Theme.P(20) : Theme.P(56));
+        if (!r.TextOnly)
+            Theme.DrawGlyph(g, r.Glyph, glyphFont, tc, r.R.X + Theme.P(20), r.R.Y + (r.R.Height - glyphFont.Height) / 2 + Theme.P(1));
+        Theme.Draw(g, r.Title, rowTitle, tc, tx, r.R.Y + Theme.P(2));
+        var lines = r.Desc.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+            if (lines[i].Length > 0) Theme.Draw(g, lines[i], rowDesc, sc, tx, r.R.Y + Theme.P(23 + i * 18));
     }
 
     void DrawFooter(Graphics g)
     {
-        var r = Rc(24, 824, 852, 100);
+        var r = Rc(24, 824, 1292, 100);
         Theme.Fill(g, Theme.Card, r, Theme.P(8));
         Theme.Stroke(g, Theme.CardBorder, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.P(8), 1);
         Theme.Draw(g, "Blurr " + App.Version, rowTitle, Theme.Text, r.X + Theme.P(20), r.Y + Theme.P(22));

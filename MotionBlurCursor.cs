@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -85,6 +86,13 @@ static class N
     [DllImport("user32")] public static extern uint GetDpiForSystem();
     [DllImport("shcore")] public static extern int GetDpiForMonitor(IntPtr hmon, int dpiType, out uint dpiX, out uint dpiY);
     [DllImport("user32")] public static extern bool GetIconInfo(IntPtr h, out ICONINFO ii);
+    [DllImport("user32")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32")] public static extern IntPtr GetTopWindow(IntPtr h);
+    [DllImport("user32")] public static extern IntPtr WindowFromPoint(POINT pt);
+    [DllImport("user32")] public static extern bool DestroyCursor(IntPtr h);
+    [DllImport("user32")] public static extern bool SetSystemCursor(IntPtr hcur, uint id);
+    [DllImport("user32")] public static extern bool SystemParametersInfo(uint a, uint b, IntPtr c, uint d);
+    [DllImport("user32")] public static extern IntPtr CreateCursor(IntPtr inst, int x, int y, int w, int h, byte[] andPlane, byte[] xorPlane);
     [DllImport("kernel32")] public static extern IntPtr GetModuleHandle(IntPtr n);
 
     // Window trails (DWM live thumbnails + WinEvent hooks)
@@ -269,8 +277,55 @@ class Settings
     public int LeadMs = 6;             // predict ahead to cancel display delay (closes the gap at the cursor)
     public int WindowLeadMs = 0;       // windows are composited in the same frame as their copies: no look-ahead needed
     public bool CursorBlur = true;     // smear behind the mouse pointer
-    public int MinSpeed = 600;         // px/s (at 100% scaling) below which the cursor smear stays off
-    public int WindowMinSpeed = 400;   // same for dragged windows / items
+
+    // Speed thresholds, px/s (at 100% scaling), below which the smear stays off. Hard floor of 400:
+    // under that the smear is effectively always on and reads as a permanent smudge, so every write is
+    // clamped. Field-style properties keep `S.MinSpeed = 1200` valid for the UI and for Load/Save.
+    public const int SpeedFloor = 400, SpeedCeiling = 3000;
+    int minSpeed = 600;
+    int windowMinSpeed = 400;
+    public int MinSpeed { get { return minSpeed; } set { minSpeed = ClampSpeed(value); } }
+    public int WindowMinSpeed { get { return windowMinSpeed; } set { windowMinSpeed = ClampSpeed(value); } }
+    public static int ClampSpeed(int v) { return v < SpeedFloor ? SpeedFloor : (v > SpeedCeiling ? SpeedCeiling : v); }
+
+    // --- v1.4 look ---
+    public int NativeCursorOpacity = 100; // 0..100 %: 100 = real pointer visible and every copy post-blurred
+    public int CursorFalloff = 0;         // opacity falloff exponent x100 (0 = every copy the same alpha)
+    public int WindowFalloff = 0;         // same, window trail
+    public int CursorPostBlur = 0;        // gaussian blur applied per copy, px (0 = off, max 20)
+    public int WindowPostBlur = 0;        // same, window trail
+    public bool WindowOnTop = false;      // paint the window-trail copies OVER the dragged window
+
+    // Keep the v1.4 ranges true no matter who wrote them: hand-edited files, a preset, the UI.
+    public void ClampLook()
+    {
+        CursorFalloff = CursorFalloff < 0 ? 0 : (CursorFalloff > 250 ? 250 : CursorFalloff);
+        WindowFalloff = WindowFalloff < 0 ? 0 : (WindowFalloff > 250 ? 250 : WindowFalloff);
+        CursorPostBlur = CursorPostBlur < 0 ? 0 : (CursorPostBlur > 20 ? 20 : CursorPostBlur);
+        WindowPostBlur = WindowPostBlur < 0 ? 0 : (WindowPostBlur > 20 ? 20 : WindowPostBlur);
+        NativeCursorOpacity = NativeCursorOpacity < 0 ? 0 : (NativeCursorOpacity > 100 ? 100 : NativeCursorOpacity);
+        MinSpeed = minSpeed;
+        WindowMinSpeed = windowMinSpeed;
+    }
+
+    // Opacity multiplier for copy i of n (i = 0 is the copy nearest the pointer). Falloff 0 is exactly
+    // 1.0 for every copy, which is what keeps the default look byte-identical to 1.3.0.
+    public static double FalloffWeight(int i, int n, int falloff)
+    {
+        if (n <= 1 || falloff <= 0) return 1;
+        if (i <= 0) return 1;
+        if (i >= n - 1) return falloff > 0 ? Math.Pow(0, 1) * 0 : 0; // last copy: base 0
+        return Math.Pow(1 - (double)i / (n - 1), falloff / 100.0);
+    }
+
+    // Per-copy alpha after falloff, rounded to a byte. 0 means "do not draw", as in 1.3.0.
+    public static byte ApplyFalloff(byte copyA, int i, int n, int falloff)
+    {
+        if (falloff <= 0 || n <= 1 || i <= 0) return copyA;
+        double w = FalloffWeight(i, n, falloff);
+        int v = (int)Math.Round(copyA * w);
+        return v <= 0 ? (byte)0 : (v > 255 ? (byte)255 : (byte)v);
+    }
 
     // 0 below the threshold, fading to 1 by 1.5x the threshold (no popping).
     public static double SpeedFade(double pxPerSec, int min)
@@ -444,7 +499,7 @@ class Settings
                 continue;
             }
             string k = line.Substring(0, eq).Trim().ToLowerInvariant(), v = line.Substring(eq + 1).Trim();
-            int n; int.TryParse(v, out n);
+            int n; bool ok = int.TryParse(v, out n);
             switch (k)
             {
                 case "mode": s.Mode = v.ToLowerInvariant(); break;
@@ -463,10 +518,17 @@ class Settings
                 case "cursorblur": s.CursorBlur = v != "0" && v.ToLowerInvariant() != "false"; break;
                 case "refreshhz": if (n > 0) s.RefreshHz = Math.Max(MinHz, Math.Min(MaxHz, n)); break;
                 case "enabled": s.Enabled = v != "0" && v.ToLowerInvariant() != "false"; break;
-                case "minspeed": if (n >= 0) s.MinSpeed = Math.Min(n, 5000); break;
-                case "windowminspeed": if (n >= 0) s.WindowMinSpeed = Math.Min(n, 5000); break;
+                case "minspeed": if (ok) s.MinSpeed = n; break;               // property clamps to 400..3000
+                case "windowminspeed": if (ok) s.WindowMinSpeed = n; break;
+                case "cursorfalloff": if (ok) s.CursorFalloff = n; break;
+                case "windowfalloff": if (ok) s.WindowFalloff = n; break;
+                case "cursorpostblur": if (ok) s.CursorPostBlur = n; break;
+                case "windowpostblur": if (ok) s.WindowPostBlur = n; break;
+                case "nativecursoropacity": if (ok) s.NativeCursorOpacity = n; break;
+                case "windowontop": s.WindowOnTop = v != "0" && v.ToLowerInvariant() != "false"; break;
             }
         }
+        s.ClampLook(); // ranges hold for hand-edited files too
         // 1.2.1: window look-ahead caused jitter on dragged windows/folders, so it starts at 0.
         if (pre121) s.WindowLeadMs = 0;
         return s;
@@ -491,6 +553,7 @@ class Settings
 
     public void Save(string path)
     {
+        ClampLook(); // whatever wrote these fields, the file never carries an out-of-range look
         File.WriteAllText(path,
             "; Blurr settings. Easiest: use the Settings window (click the tray icon).\r\n" +
             "; If you edit this file by hand, save it, then choose \"Reload settings\" from the tray icon.\r\n" +
@@ -505,7 +568,11 @@ class Settings
             "; Blur length: 17 = one 60 fps frame (subtle), 33 = one 30 fps frame (stronger)\r\nShutterMs=" + ShutterMs + "\r\n" +
             "; How visible the smear is, 10-90 %\r\nStrength=" + Strength + "\r\n" +
             "; Copies used to draw the smear (more = smoother)\r\nCount=" + Count + "\r\n" +
-            "; Only blur above this speed in px/s (slow moves stay sharp). 0 = always\r\nMinSpeed=" + MinSpeed + "\r\n" +
+            "; Only blur above this speed in px/s (slow moves stay sharp). Minimum 400\r\nMinSpeed=" + MinSpeed + "\r\n" +
+            "; How much each copy fades towards the tail of the smear, 0-250 % (0 = every copy the same)\r\nCursorFalloff=" + CursorFalloff + "\r\n" +
+            "; Gaussian blur applied to each trail copy, px (0 = off, 20 = softest)\r\nCursorPostBlur=" + CursorPostBlur + "\r\n" +
+            "; Opacity of your real pointer, 0-100 %. 100 = normal; below 100 the pointer is hidden and a\r\n" +
+            "; sharp copy is drawn in its place while the trail is on screen\r\nNativeCursorOpacity=" + NativeCursorOpacity + "\r\n" +
             "; Circle mode only: size in px at 100% scaling, and colour\r\nSize=" + Size + "\r\nColor=" + Color + "\r\n" +
             "; Hide the effect while a fullscreen app or game is in front (1/0)\r\nPauseInFullscreen=" + (PauseInFullscreen ? 1 : 0) + "\r\n" +
             "\r\n; --- Dragged app windows and dragged items (files, icons) ---\r\n" +
@@ -513,10 +580,308 @@ class Settings
             "; Blur length in ms (17 = 60 fps frame)\r\nWindowShutterMs=" + WindowShutterMs + "\r\n" +
             "; How visible the smear is, 10-90 %\r\nWindowStrength=" + WindowStrength + "\r\n" +
             "; Copies used to draw the smear\r\nWindowCopies=" + WindowCopies + "\r\n" +
-            "; Only blur above this speed in px/s. 0 = always\r\nWindowMinSpeed=" + WindowMinSpeed + "\r\n" +
+            "; Only blur above this speed in px/s. Minimum 400\r\nWindowMinSpeed=" + WindowMinSpeed + "\r\n" +
+            "; Opacity falloff for the window trail, 0-250 % (0 = every copy the same)\r\nWindowFalloff=" + WindowFalloff + "\r\n" +
+            "; Gaussian blur applied to each window copy, px (0 = off)\r\nWindowPostBlur=" + WindowPostBlur + "\r\n" +
+            "; Draw the copies over the dragged window instead of behind it (1/0)\r\nWindowOnTop=" + (WindowOnTop ? 1 : 0) + "\r\n" +
             "\r\n; --- Gap fix ---\r\n" +
             "; Predict ahead (ms) so the smear starts right at the cursor. Raise if there's still a gap,\r\n" +
             "; lower if the smear pokes out in front of the cursor. 0 = off.\r\nLeadMs=" + LeadMs + "\r\nWindowLeadMs=" + WindowLeadMs + "\r\n");
+    }
+}
+
+// v1.4 post-blur. Three box passes approximate a Gaussian, and the whole thing runs on PREMULTIPLIED
+// alpha: GDI+ keeps Format32bppArgb as STRAIGHT alpha, so blurring those bytes directly pulls the
+// colour of fully transparent pixels into the edge and leaves a dark halo around a hard edge.
+// Convert in, blur, convert out. Everything is integer maths, so Falloff/PostBlur 0 stays byte-exact
+// (both simply skip this class entirely).
+public static class Img
+{
+    // Per-pass box radius. Three box passes of radius r approximate a Gaussian whose sigma is
+    // r / 0.577, so the caller's radiusPx is treated as that sigma.
+    static int BoxRadius(double radiusPx)
+    {
+        double r = Math.Round(radiusPx * 0.577);
+        return r < 0 ? 0 : (int)r;
+    }
+
+    // A blurred copy of src - a NEW bitmap the caller disposes, or src itself when radiusPx <= 0.
+    public static Bitmap Blur(Bitmap src, double radiusPx)
+    {
+        if (src == null) return null;
+        if (radiusPx <= 0 || BoxRadius(radiusPx) < 1) return src; // identity, not a copy
+        int w = Math.Max(1, src.Width), h = Math.Max(1, src.Height);
+        var dst = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(dst))
+        {
+            // SourceCopy: an exact 1:1 copy of the straight-alpha ARGB, whatever format src came in
+            // (GetIconInfo icons arrive as 32bppPArgb or 24bppRgb depending on the cursor).
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImage(src, new Rectangle(0, 0, w, h));
+        }
+        BlurInPlace(dst, radiusPx);
+        return dst;
+    }
+
+    // In-place blur of a Format32bppArgb bitmap. No-op when radiusPx <= 0 or the bitmap is too small.
+    public static void BlurInPlace(Bitmap bmp, double radiusPx)
+    {
+        if (bmp == null || radiusPx <= 0 || BoxRadius(radiusPx) < 1) return;
+        if (bmp.PixelFormat != PixelFormat.Format32bppArgb) return; // see Blur(): the caller normalises
+        int w = bmp.Width, h = bmp.Height;
+        if (w < 1 || h < 1) return;
+        int[] px = Read(bmp);
+        for (int i = 0; i < px.Length; i++) px[i] = Premultiply(px[i]);
+        BlurPremultiplied(px, w, h, radiusPx);
+        for (int i = 0; i < px.Length; i++) px[i] = Unpremultiply(px[i]);
+        Write(bmp, px);
+    }
+
+    // The same blur over an int[] of ALREADY PREMULTIPLIED ARGB - the window snapshot's DIB section,
+    // which the rounded-corner pass has already premultiplied.
+    public static void BlurPremultiplied(int[] px, int w, int h, double radiusPx)
+    {
+        if (px == null || radiusPx <= 0 || w < 1 || h < 1) return;
+        if (px.Length < w * h) return;
+        int r = BoxRadius(radiusPx);
+        if (r < 1) return;
+        var tmp = new int[w * h];
+        for (int pass = 0; pass < 3; pass++)
+        {
+            BoxH(px, tmp, w, h, r);
+            BoxV(tmp, px, w, h, r);
+        }
+    }
+
+    // Straight -> premultiplied. a = 0 collapses to 0 (no colour survives where nothing is visible).
+    static int Premultiply(int c)
+    {
+        int a = (c >> 24) & 255;
+        if (a == 255) return c;
+        if (a == 0) return 0;
+        int r = (((c >> 16) & 255) * a + 127) / 255;
+        int g = (((c >> 8) & 255) * a + 127) / 255;
+        int b = ((c & 255) * a + 127) / 255;
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    // Premultiplied -> straight. The blur is a convex combination of values that satisfy r <= a, so the
+    // quotient cannot exceed 255; the clamp is belt and braces.
+    static int Unpremultiply(int c)
+    {
+        int a = (c >> 24) & 255;
+        if (a == 0) return 0;
+        if (a == 255) return c;
+        int r = ((c >> 16) & 255) * 255, g = ((c >> 8) & 255) * 255, b = (c & 255) * 255;
+        int half = a / 2;
+        r = (r + half) / a; g = (g + half) / a; b = (b + half) / a;
+        if (r > 255) r = 255; if (g > 255) g = 255; if (b > 255) b = 255;
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    static int Clamp(int i, int n) { return i < 0 ? 0 : (i >= n ? n - 1 : i); }
+
+    // Horizontal box pass with the edges clamped (not wrapped), so partial coverage at the border
+    // stays partial instead of bleeding round to the other side. Running sums keep it O(1) per pixel.
+    static void BoxH(int[] src, int[] dst, int w, int h, int r)
+    {
+        int div = 2 * r + 1, half = r;
+        for (int y = 0; y < h; y++)
+        {
+            int row = y * w, sa = 0, sr = 0, sg = 0, sb = 0;
+            for (int k = -r; k <= r; k++)
+            {
+                int c = src[row + Clamp(k, w)];
+                sa += (c >> 24) & 255; sr += (c >> 16) & 255; sg += (c >> 8) & 255; sb += c & 255;
+            }
+            for (int x = 0; x < w; x++)
+            {
+                dst[row + x] = (((sa + half) / div) << 24) | (((sr + half) / div) << 16) | (((sg + half) / div) << 8) | ((sb + half) / div);
+                int oc = src[row + Clamp(x - r, w)], ic = src[row + Clamp(x + r + 1, w)];
+                sa += ((ic >> 24) & 255) - ((oc >> 24) & 255);
+                sr += ((ic >> 16) & 255) - ((oc >> 16) & 255);
+                sg += ((ic >> 8) & 255) - ((oc >> 8) & 255);
+                sb += (ic & 255) - (oc & 255);
+            }
+        }
+    }
+
+    // Vertical box pass, same scheme. A 1-pixel-wide or 1-pixel-tall bitmap just clamps every index.
+    static void BoxV(int[] src, int[] dst, int w, int h, int r)
+    {
+        int div = 2 * r + 1, half = r;
+        for (int x = 0; x < w; x++)
+        {
+            int sa = 0, sr = 0, sg = 0, sb = 0;
+            for (int k = -r; k <= r; k++)
+            {
+                int c = src[Clamp(k, h) * w + x];
+                sa += (c >> 24) & 255; sr += (c >> 16) & 255; sg += (c >> 8) & 255; sb += c & 255;
+            }
+            for (int y = 0; y < h; y++)
+            {
+                dst[y * w + x] = (((sa + half) / div) << 24) | (((sr + half) / div) << 16) | (((sg + half) / div) << 8) | ((sb + half) / div);
+                int oc = src[Clamp(y - r, h) * w + x], ic = src[Clamp(y + r + 1, h) * w + x];
+                sa += ((ic >> 24) & 255) - ((oc >> 24) & 255);
+                sr += ((ic >> 16) & 255) - ((oc >> 16) & 255);
+                sg += ((ic >> 8) & 255) - ((oc >> 8) & 255);
+                sb += (ic & 255) - (oc & 255);
+            }
+        }
+    }
+
+    static int[] Read(Bitmap bmp)
+    {
+        int w = bmp.Width, h = bmp.Height;
+        var px = new int[w * h];
+        var bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try { for (int y = 0; y < h; y++) Marshal.Copy(IntPtr.Add(bd.Scan0, y * bd.Stride), px, y * w, w); }
+        finally { bmp.UnlockBits(bd); }
+        return px;
+    }
+
+    static void Write(Bitmap bmp, int[] px)
+    {
+        int w = bmp.Width, h = bmp.Height;
+        var bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        try { for (int y = 0; y < h; y++) Marshal.Copy(px, y * w, IntPtr.Add(bd.Scan0, y * bd.Stride), w); }
+        finally { bmp.UnlockBits(bd); }
+    }
+}
+
+// v1.4 native-cursor opacity. While the trail is drawing, the real pointer is swapped for a fully
+// transparent cursor and copy 0 (sharp, at NativeCursorOpacity %) takes its place. A stranded blank
+// pointer is the worst thing this app could do to a machine, so the rules here are:
+//   * Restore() is idempotent (a bool, not a force-reload), so it can be called every frame;
+//   * restore uses SPI_SETCURSORS, which reloads EVERY cursor from the user's registry scheme - no
+//     saved handles that could go stale or point at something we already destroyed;
+//   * every exit path calls it: the frame that stops drawing, Paused, Destroy(), a finally around the
+//     render loop, and a ProcessExit hook;
+//   * start-up repairs a blank left behind by a hard kill (see Program.Main).
+static class SysCursor
+{
+    const uint OCR_NORMAL = 32512, SPI_SETCURSORS = 0x0057, SPIF_SENDCHANGE = 0x2;
+
+    static readonly object gate = new object();
+    static bool hidden, hooked;
+
+    public static bool Hidden { get { lock (gate) { return hidden; } } }
+
+    // Swap the arrow for a transparent one. False when Windows refused (nothing was changed).
+    public static bool Hide()
+    {
+        lock (gate)
+        {
+            if (hidden) return true;
+            HookExit();
+            if (!Install()) return false;
+            hidden = true;
+            return true;
+        }
+    }
+
+    // Put the user's own cursors back. Safe to call at any time, any number of times.
+    public static void Restore()
+    {
+        lock (gate)
+        {
+            if (!hidden) return;
+            hidden = false;
+            Reload();
+        }
+    }
+
+    // One-shot at start-up: if the pointer we inherited is invisible, the previous run was killed
+    // before it could restore. Reloading the scheme is the same repair, so do it and say so.
+    public static bool RepairIfBlank()
+    {
+        lock (gate)
+        {
+            if (!IsBlank()) return false;
+            hidden = false;
+            Reload();
+            return true;
+        }
+    }
+
+    static void Reload()
+    {
+        try { N.SystemParametersInfo(SPI_SETCURSORS, 0, IntPtr.Zero, SPIF_SENDCHANGE); } catch { }
+    }
+
+    // A 32x32 cursor whose AND mask is all 1s leaves the screen untouched: fully transparent, any XOR.
+    static bool Install()
+    {
+        try
+        {
+            int n = 32, bytes = n / 8; // 1bpp: 32 rows of 4 bytes
+            var and = new byte[n * bytes];
+            for (int i = 0; i < and.Length; i++) and[i] = 1;
+            var xor = new byte[n * bytes];
+            IntPtr h = N.CreateCursor(N.GetModuleHandle(IntPtr.Zero), 0, 0, n, n, and, xor);
+            if (h == IntPtr.Zero) return false;
+            // SetSystemCursor consumes the handle; deleting it afterwards would double free.
+            if (!N.SetSystemCursor(h, OCR_NORMAL)) { N.DestroyCursor(h); return false; }
+            return true;
+        }
+        catch { return false; }
+    }
+
+    static void HookExit()
+    {
+        if (hooked) return;
+        hooked = true;
+        try { AppDomain.CurrentDomain.ProcessExit += delegate { Restore(); }; } catch { }
+    }
+
+    // True when the pointer Windows is drawing has no visible pixels at all, or is a monochrome
+    // (AND/XOR only) cursor like the blank this class installs - false positives only cost an
+    // SPI_SETCURSORS reload of the user's own scheme.
+    public static bool IsBlank()
+    {
+        int handle, w, hgt, maxA, nonZero; bool hasColour;
+        Probe(out handle, out w, out hgt, out maxA, out nonZero, out hasColour);
+        return handle == 0 || maxA == 0 || !hasColour;
+    }
+
+    // Read the LIVE pointer back: handle, bitmap size, peak alpha, visible-pixel count and whether it
+    // has a colour bitmap. Handle values are recycled by the system, so the SHAPE is the reliable
+    // signal - which is exactly why Restore() reloads the scheme instead of remembering a handle.
+    public static void Probe(out int handle, out int w, out int hgt, out int maxA, out int nonZero, out bool hasColour)
+    {
+        handle = 0; w = 0; hgt = 0; maxA = 0; nonZero = 0; hasColour = false;
+        try
+        {
+            var ci = new N.CURSORINFO();
+            ci.cbSize = Marshal.SizeOf(typeof(N.CURSORINFO));
+            if (!N.GetCursorInfo(ref ci)) return;
+            handle = (int)ci.hCursor.ToInt64();
+            if (ci.hCursor == IntPtr.Zero) return;
+            N.ICONINFO ii;
+            if (N.GetIconInfo(ci.hCursor, out ii))
+            {
+                hasColour = ii.hbmColor != IntPtr.Zero;
+                if (ii.hbmMask != IntPtr.Zero) N.DeleteObject(ii.hbmMask);
+                if (ii.hbmColor != IntPtr.Zero) N.DeleteObject(ii.hbmColor);
+            }
+            using (var ico = Icon.FromHandle(ci.hCursor))
+            using (var bmp = ico.ToBitmap())
+            {
+                w = bmp.Width; hgt = bmp.Height;
+                if (w < 1 || hgt < 1) return;
+                var bd = bmp.LockBits(new Rectangle(0, 0, w, hgt), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                var px = new int[w * hgt];
+                try { for (int y = 0; y < hgt; y++) Marshal.Copy(IntPtr.Add(bd.Scan0, y * bd.Stride), px, y * w, w); }
+                finally { bmp.UnlockBits(bd); }
+                for (int i = 0; i < px.Length; i++)
+                {
+                    int a = (px[i] >> 24) & 255;
+                    if (a > 0) nonZero++;
+                    if (a > maxA) maxA = a;
+                }
+            }
+        }
+        catch { }
     }
 }
 
@@ -593,21 +958,29 @@ class WindowTrail
         N.RECT fb; if (!Frame(hwnd, out fb)) return;
         int nw = fb.R - fb.L, nh = fb.B - fb.T;
         if (nw < 8 || nh < 8 || (long)nw * nh > 8000L * 5000L) return;
-        w = nw; h = nh;
-        if (!Snapshot(fb)) return;
-        target = hwnd; dragging = true; count = 0;
-        // Bind the monitor the drag started on: its shutter / copies / lead apply for the whole drag,
-        // even if the window is dragged onto a different screen.
+        // Bind the monitor the drag started on: its shutter / copies / lead / look apply for the whole
+        // drag, even if the window is dragged onto a different screen. Done before the capture because
+        // the snapshot itself needs this drag's post-blur radius.
         D = S;
         MonitorInfo? mi = Monitors.ForWindow(hwnd);
         if (mi.HasValue) D = S.ForMonitor(mi.Value.Device);
+        w = nw; h = nh;
+        if (!Snapshot(fb)) return;
+        target = hwnd; dragging = true; count = 0;
         nUse = Math.Max(1, Math.Min(D.WindowCopies, wins.Length));
         Push(now, fb.L, fb.T);
         for (int i = 0; i < wins.Length; i++)
         {
             x[i] = fb.L; y[i] = fb.T; alpha[i] = 0;
-            N.SetWindowPos(wins[i], hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            // Behind the dragged window (1.3.0) or over it (WindowOnTop: pass HWND_TOP instead).
+            N.SetWindowPos(wins[i], ZOrderAfter(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
+    }
+
+    // hWndInsertAfter for the trail copies: the dragged window (behind it) or HWND_TOP (over it).
+    IntPtr ZOrderAfter()
+    {
+        return D != null && D.WindowOnTop ? IntPtr.Zero : target;
     }
 
     // Capture the window as it looks on screen and load it into every trail window (invisible for now).
@@ -647,6 +1020,9 @@ class WindowTrail
                 }
             }
         }
+        // v1.4 post-blur: the capture is already premultiplied by the corner pass above, so the window
+        // trail blurs those bits directly. Every copy shares this one blurred snapshot.
+        if (D != null && D.WindowPostBlur > 0) Img.BlurPremultiplied(px, w, h, D.WindowPostBlur);
         Marshal.Copy(px, 0, bits, px.Length);
 
         var size = new N.SIZE { cx = w, cy = h };
@@ -697,14 +1073,17 @@ class WindowTrail
             // Copies the current monitor does not use stay hidden instead of being destroyed.
             if (i >= nUse) { Hide(i); continue; }
             double dx = x[i] - fb.L, dy = y[i] - fb.T, dist = Math.Sqrt(dx * dx + dy * dy);
-            byte a = (off || dist < 1.0) ? (byte)0 : copyA;
+            byte a = (off || dist < 1.0) ? (byte)0 : Settings.ApplyFalloff(copyA, i, nUse, D.WindowFalloff);
             if (a > 0) any = true;
             if (a == 0 && alpha[i] == 0) continue;
             var pt = new N.POINT { X = (int)Math.Round(x[i]), Y = (int)Math.Round(y[i]) };
             var bf = new N.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = a, Format = 1 };
             N.UpdateLayeredWindowPos(wins[i], IntPtr.Zero, ref pt, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref bf, ULW_ALPHA);
-            // keep the copies just below the real window, so it always covers them
-            if (a > 0) N.SetWindowPos(wins[i], target, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            // Keep the copies behind the real window (1.3.0) - or over it, so the window's contents
+            // appear to smear too. Re-asserted every frame because the dragged window climbs back above
+            // them as it moves; NOMOVE|NOSIZE|NOACTIVATE makes this a z-order-only change. The copies are
+            // WS_EX_TRANSPARENT either way, so they stay click-through and cannot be drop targets.
+            if (a > 0) N.SetWindowPos(wins[i], ZOrderAfter(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             alpha[i] = a;
         }
         if (!dragging && !any && now - lastActivity > 150) { Release(); return false; }
@@ -852,6 +1231,7 @@ class Renderer
     int bmpW, bmpH, hotX, hotY;
     IntPtr lastCursor = IntPtr.Zero;
     int lastCursorPx; // pointer size the layers were built at (the user's Windows cursor size x DPI)
+    Bitmap contentSharp, contentBlur; // sharp head copy + post-blurred tail copies (contentBlur == contentSharp when off)
 
     // pointer history (time ms, x, y)
     double[] ht = new double[4096], hx = new double[4096], hy = new double[4096];
@@ -886,82 +1266,110 @@ class Renderer
         bool fullscreen = false, idle = false;
         N.POINT prev; N.GetCursorPos(out prev);
 
-        while (Running)
+        // The pointer must never be left blank: any exit from this loop - normal stop, a
+        // ReloadRequested rebuild that throws, or an exception - runs the finally below.
+        try
         {
-            N.MSG msg;
-            while (N.PeekMessage(out msg, IntPtr.Zero, 0, 0, 1)) { N.TranslateMessage(ref msg); N.DispatchMessage(ref msg); }
-            if (ReloadRequested) { ReloadRequested = false; Destroy(); Build(); idle = false; }
-
-            N.POINT p; N.GetCursorPos(out p);
-            bool moved = p.X != prev.X || p.Y != prev.Y;
-
-            // Idle: all copies hidden and the pointer hasn't moved -> just poll the pointer, nothing else.
-            if (idle && !moved && !wt.Active) { Thread.Sleep(15); continue; }
-
-            double now = clock.Elapsed.TotalMilliseconds;
-            if (idle)
+            while (Running)
             {
-                // Waking up: seed the history with the resting position so the trail starts from there.
-                Push(now - 1, prev.X, prev.Y);
-                for (int i = 0; i < px.Length; i++) { px[i] = prev.X; py[i] = prev.Y; }
-                last = now - 4;
-                idle = false;
+                N.MSG msg;
+                while (N.PeekMessage(out msg, IntPtr.Zero, 0, 0, 1)) { N.TranslateMessage(ref msg); N.DispatchMessage(ref msg); }
+                if (ReloadRequested) { ReloadRequested = false; Destroy(); Build(); idle = false; }
+
+                N.POINT p; N.GetCursorPos(out p);
+                bool moved = p.X != prev.X || p.Y != prev.Y;
+
+                // Idle: all copies hidden and the pointer hasn't moved -> just poll the pointer, nothing else.
+                if (idle && !moved && !wt.Active) { Thread.Sleep(15); continue; }
+
+                double now = clock.Elapsed.TotalMilliseconds;
+                if (idle)
+                {
+                    // Waking up: seed the history with the resting position so the trail starts from there.
+                    Push(now - 1, prev.X, prev.Y);
+                    for (int i = 0; i < px.Length; i++) { px[i] = prev.X; py[i] = prev.Y; }
+                    last = now - 4;
+                    idle = false;
+                }
+                double dt = Math.Max(0.1, Math.Min(50, now - last)); last = now;
+                if (moved) lastMove = now;
+                prev = p;
+                Push(now, p.X, p.Y);
+
+                if (S.PauseInFullscreen && now - lastFsCheck > 250) { fullscreen = IsFullscreenForeground(); lastFsCheck = now; }
+                // Timing follows the monitor the pointer is on; the windows themselves never get rebuilt.
+                ResolveMonitor(p.X, p.Y);
+                Settings F = A;
+                bool off = Paused || !F.Enabled || (F.PauseInFullscreen && fullscreen);
+                bool cursorOff = off || !F.CursorBlur;
+
+                if (F.Mode == "cursor" && !cursorOff) RefreshCursorBitmap();
+
+                // Frame blend: copies sit exactly where the pointer was during the last ShutterMs,
+                // evenly spaced in time and equally faint, so together they read as one soft smear.
+                bool anyVisible = false;
+                int nCopies = Math.Min(F.Count, wins.Length);
+                for (int i = 0; i < nCopies; i++)
+                {
+                    double delay = i * (double)F.ShutterMs / nCopies - F.LeadMs;
+                    Sample(now - delay, out px[i], out py[i]);
+                }
+                // Strength = how solid the smear looks at any point. At any spot only the copies within
+                // about one cursor-width overlap, so size each copy's opacity by that overlap count.
+                double spread = 0;
+                if (nCopies > 1) { double sx = px[0] - px[nCopies - 1], sy = py[0] - py[nCopies - 1]; spread = Math.Sqrt(sx * sx + sy * sy); }
+                double spacing = nCopies > 1 ? spread / (nCopies - 1) : 1;
+                double overlap = spacing > 0.01 ? Math.Max(1, Math.Min(nCopies, bmpW * 0.6 / spacing)) : nCopies;
+                byte copyA = Settings.PerCopyAlpha(F.Strength, (int)Math.Round(overlap));
+                // Slow movement stays sharp: fade the smear in only above MinSpeed.
+                double spanMs = nCopies > 1 ? F.ShutterMs * (nCopies - 1.0) / nCopies : 1;
+                double speed = spread / Math.Max(1, spanMs) * 1000 / Settings.DpiScale;
+                double fade = Settings.SpeedFade(speed, F.MinSpeed);
+                copyA = fade <= 0 ? (byte)0 : (byte)Math.Max(1, Math.Round(copyA * fade));
+
+                for (int i = 0; i < nCopies; i++)
+                {
+                    double dx = px[i] - p.X, dy = py[i] - p.Y, dist = Math.Sqrt(dx * dx + dy * dy);
+                    byte a = (cursorOff || dist < 1.0)
+                        ? (byte)0
+                        : Settings.ApplyFalloff(copyA, i, nCopies, F.CursorFalloff);
+                    // Copy 0 stands in for the hidden pointer, so it carries the pointer's opacity.
+                    if (a > 0 && i == 0 && F.NativeCursorOpacity < 100)
+                    {
+                        int v = (int)Math.Round(a * (F.NativeCursorOpacity / 100.0));
+                        a = v <= 0 ? (byte)0 : (byte)v;
+                    }
+                    // (checked after every multiplier: a copy already on screen must still be told to
+                    // go to 0, or the last frame it was visible at stays painted)
+                    if (a == 0 && curAlpha[i] == 0) continue;
+                    curAlpha[i] = a;
+                    if (a > 0) anyVisible = true;
+                    var pt = new N.POINT { X = (int)Math.Round(px[i]) - hotX, Y = (int)Math.Round(py[i]) - hotY };
+                    var bf = new N.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = a, Format = 1 };
+                    N.UpdateLayeredWindowPos(wins[i], IntPtr.Zero, ref pt, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref bf, ULW_ALPHA);
+                }
+                // Spares belong to other monitors (max count was pre-allocated): just keep them invisible.
+                for (int i = nCopies; i < wins.Length; i++) Hide(i);
+
+                // v1.4 native-cursor opacity: blank the real pointer only while the trail is actually being
+                // drawn, because copy 0 is what replaces it. The moment the smear fades out, the pointer is
+                // still, or we are paused, the real cursor goes back - a blank pointer with nothing under it
+                // is the one failure this app cannot ship. Hide()/Restore() are cheap no-ops when already in
+                // that state, so this costs one bool compare per frame.
+                bool wantBlank = F.NativeCursorOpacity < 100 && !off && F.CursorBlur && F.Mode == "cursor" && copyA > 0;
+                if (wantBlank) SysCursor.Hide();
+                else SysCursor.Restore();
+
+                // Idle: nothing drawn and pointer still -> sleep instead of running every frame.
+                if (wt.Update(now, dt, off)) anyVisible = true;
+
+                if (!anyVisible && now - lastMove > 100) idle = true;
+                else N.DwmFlush(); // pace to the display refresh rate
             }
-            double dt = Math.Max(0.1, Math.Min(50, now - last)); last = now;
-            if (moved) lastMove = now;
-            prev = p;
-            Push(now, p.X, p.Y);
-
-            if (S.PauseInFullscreen && now - lastFsCheck > 250) { fullscreen = IsFullscreenForeground(); lastFsCheck = now; }
-            // Timing follows the monitor the pointer is on; the windows themselves never get rebuilt.
-            ResolveMonitor(p.X, p.Y);
-            Settings F = A;
-            bool off = Paused || !F.Enabled || (F.PauseInFullscreen && fullscreen);
-            bool cursorOff = off || !F.CursorBlur;
-
-            if (F.Mode == "cursor" && !cursorOff) RefreshCursorBitmap();
-
-            // Frame blend: copies sit exactly where the pointer was during the last ShutterMs,
-            // evenly spaced in time and equally faint, so together they read as one soft smear.
-            bool anyVisible = false;
-            int nCopies = Math.Min(F.Count, wins.Length);
-            for (int i = 0; i < nCopies; i++)
-            {
-                double delay = i * (double)F.ShutterMs / nCopies - F.LeadMs;
-                Sample(now - delay, out px[i], out py[i]);
-            }
-            // Strength = how solid the smear looks at any point. At any spot only the copies within
-            // about one cursor-width overlap, so size each copy's opacity by that overlap count.
-            double spread = 0;
-            if (nCopies > 1) { double sx = px[0] - px[nCopies - 1], sy = py[0] - py[nCopies - 1]; spread = Math.Sqrt(sx * sx + sy * sy); }
-            double spacing = nCopies > 1 ? spread / (nCopies - 1) : 1;
-            double overlap = spacing > 0.01 ? Math.Max(1, Math.Min(nCopies, bmpW * 0.6 / spacing)) : nCopies;
-            byte copyA = Settings.PerCopyAlpha(F.Strength, (int)Math.Round(overlap));
-            // Slow movement stays sharp: fade the smear in only above MinSpeed.
-            double spanMs = nCopies > 1 ? F.ShutterMs * (nCopies - 1.0) / nCopies : 1;
-            double speed = spread / Math.Max(1, spanMs) * 1000 / Settings.DpiScale;
-            double fade = Settings.SpeedFade(speed, F.MinSpeed);
-            copyA = fade <= 0 ? (byte)0 : (byte)Math.Max(1, Math.Round(copyA * fade));
-
-            for (int i = 0; i < nCopies; i++)
-            {
-                double dx = px[i] - p.X, dy = py[i] - p.Y, dist = Math.Sqrt(dx * dx + dy * dy);
-                byte a = (cursorOff || dist < 1.0) ? (byte)0 : copyA;
-                if (a == 0 && curAlpha[i] == 0) continue;
-                curAlpha[i] = a;
-                if (a > 0) anyVisible = true;
-                var pt = new N.POINT { X = (int)Math.Round(px[i]) - hotX, Y = (int)Math.Round(py[i]) - hotY };
-                var bf = new N.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = a, Format = 1 };
-                N.UpdateLayeredWindowPos(wins[i], IntPtr.Zero, ref pt, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref bf, ULW_ALPHA);
-            }
-            // Spares belong to other monitors (max count was pre-allocated): just keep them invisible.
-            for (int i = nCopies; i < wins.Length; i++) Hide(i);
-
-            // Idle: nothing drawn and pointer still -> sleep instead of running every frame.
-            if (wt.Update(now, dt, off)) anyVisible = true;
-
-            if (!anyVisible && now - lastMove > 100) idle = true;
-            else N.DwmFlush(); // pace to the display refresh rate
+        }
+        finally
+        {
+            SysCursor.Restore();
         }
         N.UnhookWinEvent(hk1);
         Destroy();
@@ -970,14 +1378,17 @@ class Renderer
     void Build()
     {
         S = Settings.Load(settingsPath);
+        // Never capture the pointer while our own blank is installed: we would copy the blank, and the
+        // pointer would stay invisible even once the trail stopped.
+        if (SysCursor.Hidden) SysCursor.Restore();
         double scale = N.GetDpiForSystem() / 96.0;
-        Bitmap bmp;
-        if (S.Mode == "cursor") { bmp = CursorBitmap(out hotX, out hotY); }
+        DisposeContent();
+        if (S.Mode == "cursor") contentSharp = CursorBitmap(out hotX, out hotY);
         else
         {
             int d = Math.Max(4, (int)Math.Round(S.Size * scale));
-            bmp = new Bitmap(d + 2, d + 2, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            using (var g = Graphics.FromImage(bmp))
+            contentSharp = new Bitmap(d + 2, d + 2, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(contentSharp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(System.Drawing.Color.Transparent);
@@ -985,9 +1396,11 @@ class Renderer
                 using (var br = new SolidBrush(System.Drawing.Color.FromArgb(255, System.Drawing.Color.FromArgb(rgb))))
                     g.FillEllipse(br, 1, 1, d, d);
             }
-            hotX = bmp.Width / 2; hotY = bmp.Height / 2;
+            hotX = contentSharp.Width / 2; hotY = contentSharp.Height / 2;
         }
-        bmpW = bmp.Width; bmpH = bmp.Height;
+        // Post-blur is built here, once per content change: the hot loop never allocates.
+        contentBlur = S.CursorPostBlur > 0 ? Img.Blur(contentSharp, S.CursorPostBlur) : contentSharp;
+        bmpW = contentSharp.Width; bmpH = contentSharp.Height;
 
         // One window per copy of the BUSIEST attached monitor - computed through ForMonitor(), so a
         // manual-mode file's hand-tuned Count is honoured too - so switching screens only changes how
@@ -1001,9 +1414,8 @@ class Renderer
                 "MotionBlurCursorDot", "", WS_POPUP, 0, 0, bmpW, bmpH, IntPtr.Zero, IntPtr.Zero, N.GetModuleHandle(IntPtr.Zero), IntPtr.Zero);
             px[i] = p.X; py[i] = p.Y;
         }
-        SetContent(bmp, 0);
+        ApplyContent();
         foreach (var w in wins) N.ShowWindow(w, 4); // SW_SHOWNOACTIVATE (alpha 0 = invisible)
-        bmp.Dispose();
         // Start on the display under the pointer so the very first frame already has its timing.
         activeMon = IntPtr.Zero; activeDev = null; A = S;
         ResolveMonitor(p.X, p.Y);
@@ -1035,13 +1447,21 @@ class Renderer
         N.UpdateLayeredWindowPos(wins[i], IntPtr.Zero, ref pt, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref bf, ULW_ALPHA);
     }
 
-    void SetContent(Bitmap bmp, byte alpha)
+    void SetContent(Bitmap bmp, byte alpha) { SetContent(bmp, 0, wins.Length, alpha); }
+
+    // Load one bitmap into wins[from..to). Loading only the head copy (sharp) or only the tail
+    // (blurred) is what lets copy 0 stay crisp while copies 1..n-1 carry the post-blur.
+    void SetContent(Bitmap bmp, int from, int to, byte alpha)
     {
+        if (bmp == null || wins.Length == 0) return;
+        if (from < 0) from = 0;
+        if (to > wins.Length) to = wins.Length;
+        if (from >= to) return;
         IntPtr screen = N.GetDC(IntPtr.Zero), mem = N.CreateCompatibleDC(screen);
         IntPtr hb = bmp.GetHbitmap(System.Drawing.Color.FromArgb(0)), old = N.SelectObject(mem, hb);
         var size = new N.SIZE { cx = bmp.Width, cy = bmp.Height };
         var src = new N.POINT();
-        for (int i = 0; i < wins.Length; i++)
+        for (int i = from; i < to; i++)
         {
             var dst = new N.POINT { X = (int)px[i] - hotX, Y = (int)py[i] - hotY };
             var bf = new N.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = alpha, Format = 1 };
@@ -1050,6 +1470,24 @@ class Renderer
         }
         N.SelectObject(mem, old); N.DeleteObject(hb); N.DeleteDC(mem); N.ReleaseDC(IntPtr.Zero, screen);
         bmpW = bmp.Width; bmpH = bmp.Height;
+    }
+
+    // At NativeCursorOpacity 100 every copy uses the same (possibly blurred) bitmap - 1.3.0's look.
+    // Below 100 copy 0 keeps the sharp bitmap because it stands in for the hidden pointer, and the
+    // tail copies keep the post-blur.
+    void ApplyContent()
+    {
+        if (contentSharp == null || wins.Length == 0) return;
+        bool sharpHead = S != null && S.NativeCursorOpacity < 100 && S.Mode == "cursor";
+        SetContent(sharpHead ? contentSharp : contentBlur, 0, 1, 0);
+        if (wins.Length > 1) SetContent(contentBlur, 1, wins.Length, 0);
+    }
+
+    void DisposeContent()
+    {
+        if (contentBlur != null && !object.ReferenceEquals(contentBlur, contentSharp)) contentBlur.Dispose();
+        if (contentSharp != null) contentSharp.Dispose();
+        contentBlur = null; contentSharp = null;
     }
 
     // The pointer size chosen in Windows (Settings > Accessibility > Mouse pointer and touch, or the
@@ -1119,17 +1557,25 @@ class Renderer
 
     void RefreshCursorBitmap()
     {
+        // While our blank is installed GetCursorInfo reports the blank, not the user's arrow: rebuilding
+        // from it would draw an invisible pointer for ever.
+        if (SysCursor.Hidden) return;
         var ci = new N.CURSORINFO { cbSize = Marshal.SizeOf(typeof(N.CURSORINFO)) };
         N.GetCursorInfo(ref ci);
         if (ci.hCursor == IntPtr.Zero) return;
         // Rebuild when the cursor image changes AND when the user changes their cursor size in Windows.
         int want = DrawnCursorPx(ci.pt.X, ci.pt.Y);
         if (ci.hCursor == lastCursor && want == lastCursorPx) return;
-        using (var bmp = CursorBitmap(out hotX, out hotY)) SetContent(bmp, 0);
+        DisposeContent();
+        contentSharp = CursorBitmap(out hotX, out hotY);
+        contentBlur = S.CursorPostBlur > 0 ? Img.Blur(contentSharp, S.CursorPostBlur) : contentSharp;
+        ApplyContent();
     }
 
     void Destroy()
     {
+        SysCursor.Restore(); // nothing is drawing any more, so the real pointer must come back
+        DisposeContent();
         foreach (var w in wins) if (w != IntPtr.Zero) N.DestroyWindow(w);
         wins = new IntPtr[0];
         wt.Destroy();
@@ -1172,6 +1618,9 @@ static class Program
         {
             if (!created) return;
             N.SetProcessDpiAwarenessContext(new IntPtr(-4)); // per-monitor v2: real pixel coordinates
+            // If a previous run was killed before it could restore, the pointer we inherit is the blank
+            // this app installs. Reloading the user's scheme is the same repair: do it, then carry on.
+            SysCursor.RepairIfBlank();
 
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             string settingsPath = Path.Combine(dir, "settings.ini");
