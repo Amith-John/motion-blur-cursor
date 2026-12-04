@@ -472,6 +472,56 @@ class Preset
 
     public Preset Clone() { return (Preset)MemberwiseClone(); }
 
+    // Copy every preset value (not the name) across, so an overwrite keeps the target's name and
+    // position in the list and only takes the new numbers.
+    public void CopyValuesFrom(Preset o)
+    {
+        if (o == null) return;
+        CursorStrength = o.CursorStrength;
+        CursorShutterMs = o.CursorShutterMs;
+        CursorMinSpeed = o.CursorMinSpeed;
+        CursorCount = o.CursorCount;
+        CursorLeadMs = o.CursorLeadMs;
+        CursorFalloff = o.CursorFalloff;
+        CursorPostBlur = o.CursorPostBlur;
+        NativeCursorOpacity = o.NativeCursorOpacity;
+        WindowStrength = o.WindowStrength;
+        WindowShutterMs = o.WindowShutterMs;
+        WindowMinSpeed = o.WindowMinSpeed;
+        WindowCopies = o.WindowCopies;
+        WindowLeadMs = o.WindowLeadMs;
+        WindowFalloff = o.WindowFalloff;
+        WindowPostBlur = o.WindowPostBlur;
+        WindowOnTop = o.WindowOnTop;
+    }
+
+    public bool SameAs(Preset o)
+    {
+        return o != null && CursorStrength == o.CursorStrength && CursorShutterMs == o.CursorShutterMs &&
+               CursorMinSpeed == o.CursorMinSpeed && CursorCount == o.CursorCount && CursorLeadMs == o.CursorLeadMs &&
+               CursorFalloff == o.CursorFalloff && CursorPostBlur == o.CursorPostBlur &&
+               NativeCursorOpacity == o.NativeCursorOpacity &&
+               WindowStrength == o.WindowStrength && WindowShutterMs == o.WindowShutterMs &&
+               WindowMinSpeed == o.WindowMinSpeed && WindowCopies == o.WindowCopies &&
+               WindowLeadMs == o.WindowLeadMs && WindowFalloff == o.WindowFalloff &&
+               WindowPostBlur == o.WindowPostBlur && WindowOnTop == o.WindowOnTop;
+    }
+
+    // The dirty test: does the live look differ from this preset on any of its 16 values?
+    // Pure read - it must never touch App.S or App.Commit(), or Sync -> dirty -> Sync would loop
+    // and dragging a slider back onto the preset's value would fight the user.
+    public bool Matches(Settings s)
+    {
+        if (s == null) return false;
+        return CursorStrength == s.Strength && CursorShutterMs == s.ShutterMs && CursorMinSpeed == s.MinSpeed &&
+               CursorCount == s.Count && CursorLeadMs == s.LeadMs && CursorFalloff == s.CursorFalloff &&
+               CursorPostBlur == s.CursorPostBlur && NativeCursorOpacity == s.NativeCursorOpacity &&
+               WindowStrength == s.WindowStrength && WindowShutterMs == s.WindowShutterMs &&
+               WindowMinSpeed == s.WindowMinSpeed && WindowCopies == s.WindowCopies &&
+               WindowLeadMs == s.WindowLeadMs && WindowFalloff == s.WindowFalloff &&
+               WindowPostBlur == s.WindowPostBlur && WindowOnTop == s.WindowOnTop;
+    }
+
     // Write this look onto the live settings. Mode / Size / Color / Enabled / CursorBlur /
     // WindowBlur / PauseInFullscreen / MonitorHz are deliberately not preset values.
     public void Apply()
@@ -575,6 +625,202 @@ class Preset
             WindowFalloff = 200, WindowPostBlur = 14, WindowOnTop = true
         });
         return list;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Preset edits on disk: presets.ini beside settings.ini. The six built-in looks stay in code; this
+// file carries only what deviates - a built-in the user overwrote, plus presets saved as new.
+// Reads are tolerant (people hand-edit these files) and writes are atomic (a crash must not cost
+// the file), and every number is clamped to the range its slider offers.
+static class PresetStore
+{
+    public const int BuiltInCount = 6;   // Preset.BuiltIn() ships exactly six, in popup order
+    const int MaxNameLength = 40;
+
+    // Same folder as settings.ini; falls back to the exe folder if that path has no directory part.
+    public static string FilePath()
+    {
+        string dir = null;
+        if (App.SettingsPath != null) { try { dir = System.IO.Path.GetDirectoryName(App.SettingsPath); } catch { } }
+        if (string.IsNullOrEmpty(dir)) { try { dir = Application.StartupPath; } catch { } }
+        if (string.IsNullOrEmpty(dir)) dir = ".";
+        return System.IO.Path.Combine(dir, "presets.ini");
+    }
+
+    static int Clamp(int v, int lo, int hi)
+    {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    // Merge the file OVER the in-code looks by name (case-insensitive). An existing name takes the
+    // file's values in its built-in position; a new name is appended and sorts with the customs.
+    public static List<Preset> Load()
+    {
+        List<Preset> list = Preset.BuiltIn();
+        string path = FilePath();
+        string[] lines;
+        try
+        {
+            if (!File.Exists(path)) return list;        // no file = pure built-ins
+            lines = File.ReadAllLines(path);
+        }
+        catch (Exception) { return list; }              // unreadable: still a working app
+
+        Preset cur = null;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i].Trim();
+            if (line.Length == 0 || line[0] == ';' || line[0] == '#') continue;   // comment / blank
+            if (line[0] == '[')
+            {
+                cur = null;
+                int end = line.IndexOf(']');
+                if (end < 2) continue;                  // malformed header: drop its keys
+                string name = line.Substring(1, end - 1).Trim();
+                if (name.Length == 0 || name.Length > MaxNameLength) continue;
+                for (int j = 0; j < list.Count; j++)
+                    if (string.Compare(list[j].Name, name, StringComparison.OrdinalIgnoreCase) == 0) { cur = list[j]; break; }
+                if (cur == null) { cur = new Preset(); cur.Name = name; list.Add(cur); }
+                continue;
+            }
+            if (cur == null) continue;                  // keys before any header are ignored
+            int eq = line.IndexOf('=');
+            if (eq <= 0) continue;
+            ApplyKey(cur, line.Substring(0, eq).Trim(), line.Substring(eq + 1).Trim());
+        }
+        SortCustoms(list);
+        return list;
+    }
+
+    // Keep the six built-ins in shipped order; put the customs after them, alphabetically.
+    static void SortCustoms(List<Preset> list)
+    {
+        if (list.Count <= BuiltInCount) return;
+        List<Preset> customs = list.GetRange(BuiltInCount, list.Count - BuiltInCount);
+        customs.Sort(delegate(Preset a, Preset b) { return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase); });
+        list.RemoveRange(BuiltInCount, list.Count - BuiltInCount);
+        list.AddRange(customs);
+    }
+
+    // Unknown keys are ignored, values that do not parse leave the fallback (built-in or zero) in
+    // place, and every accepted number goes through the same range its slider uses.
+    static void ApplyKey(Preset p, string key, string val)
+    {
+        int n;
+        bool num = int.TryParse(val, out n);
+        switch (key.ToLowerInvariant())
+        {
+            case "cursorstrength": if (num) p.CursorStrength = Clamp(n, 5, 90); break;
+            case "cursorshutterms": if (num) p.CursorShutterMs = Clamp(n, 8, 60); break;
+            case "cursorminspeed": if (num) p.CursorMinSpeed = Clamp(n, Settings.SpeedFloor, Settings.SpeedCeiling); break;
+            case "cursorcount": if (num) p.CursorCount = Clamp(n, 4, 40); break;
+            case "cursorleadms": if (num) p.CursorLeadMs = Clamp(n, 0, 20); break;
+            case "cursorfalloff": if (num) p.CursorFalloff = Clamp(n, 0, 250); break;
+            case "cursorpostblur": if (num) p.CursorPostBlur = Clamp(n, 0, 20); break;
+            case "nativecursoropacity": if (num) p.NativeCursorOpacity = Clamp(n, 0, 100); break;
+            case "windowstrength": if (num) p.WindowStrength = Clamp(n, 5, 90); break;
+            case "windowshutterms": if (num) p.WindowShutterMs = Clamp(n, 8, 60); break;
+            case "windowminspeed": if (num) p.WindowMinSpeed = Clamp(n, Settings.SpeedFloor, Settings.SpeedCeiling); break;
+            case "windowcopies": if (num) p.WindowCopies = Clamp(n, 2, 16); break;
+            case "windowleadms": if (num) p.WindowLeadMs = Clamp(n, 0, 20); break;
+            case "windowfalloff": if (num) p.WindowFalloff = Clamp(n, 0, 250); break;
+            case "windowpostblur": if (num) p.WindowPostBlur = Clamp(n, 0, 20); break;
+            case "windowontop": p.WindowOnTop = val != "0" && val.ToLowerInvariant() != "false"; break;
+        }
+    }
+
+    // One section per overridden built-in or saved custom; untouched built-ins are not written, so
+    // deleting a section is the documented way back to the shipped values.
+    public static void Save(List<Preset> presets)
+    {
+        if (presets == null) return;
+        string path = FilePath();
+        string dir = System.IO.Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+
+        string tmp = path + ".tmp";
+        File.WriteAllText(tmp, Build(presets));
+        try
+        {
+            if (File.Exists(path)) File.Replace(tmp, path, null);   // atomic on NTFS
+            else File.Move(tmp, path);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
+    }
+
+    static string Build(List<Preset> presets)
+    {
+        string NL = Environment.NewLine;
+        List<Preset> built = Preset.BuiltIn();
+        string s = "; Blurr presets. Only looks that differ from the built-ins are stored here." + NL +
+                   "; Delete a section to fall back to the shipped values for that name." + NL;
+        for (int i = 0; i < presets.Count; i++)
+        {
+            Preset p = presets[i];
+            if (p.Name == null || p.Name.Trim().Length == 0) continue;
+            if (i < BuiltInCount && SameAsBuiltIn(p, built)) continue;
+            s += NL + "[" + p.Name + "]" + NL + Lines(p);
+        }
+        return s;
+    }
+
+    static bool SameAsBuiltIn(Preset p, List<Preset> built)
+    {
+        for (int i = 0; i < built.Count; i++)
+            if (string.Compare(built[i].Name, p.Name, StringComparison.OrdinalIgnoreCase) == 0) return p.SameAs(built[i]);
+        return false;
+    }
+
+    static string Num(string key, int v) { return key + "=" + v + Environment.NewLine; }
+    static string Flag(string key, bool v) { return key + "=" + (v ? 1 : 0) + Environment.NewLine; }
+
+    static string Lines(Preset p)
+    {
+        return Num("CursorStrength", p.CursorStrength) +
+               Num("CursorShutterMs", p.CursorShutterMs) +
+               Num("CursorMinSpeed", p.CursorMinSpeed) +
+               Num("CursorCount", p.CursorCount) +
+               Num("CursorLeadMs", p.CursorLeadMs) +
+               Num("CursorFalloff", p.CursorFalloff) +
+               Num("CursorPostBlur", p.CursorPostBlur) +
+               Num("NativeCursorOpacity", p.NativeCursorOpacity) +
+               Num("WindowStrength", p.WindowStrength) +
+               Num("WindowShutterMs", p.WindowShutterMs) +
+               Num("WindowMinSpeed", p.WindowMinSpeed) +
+               Num("WindowCopies", p.WindowCopies) +
+               Num("WindowLeadMs", p.WindowLeadMs) +
+               Num("WindowFalloff", p.WindowFalloff) +
+               Num("WindowPostBlur", p.WindowPostBlur) +
+               Flag("WindowOnTop", p.WindowOnTop);
+    }
+
+    // Insert a new custom just after the built-ins, in the alphabetical spot a reload would put it,
+    // so the popup order does not jump the first time the app restarts. Returns its index.
+    public static int InsertCustom(List<Preset> presets, Preset p)
+    {
+        int i = Math.Min(BuiltInCount, presets.Count);
+        while (i < presets.Count && string.Compare(presets[i].Name, p.Name, StringComparison.OrdinalIgnoreCase) < 0) i++;
+        presets.Insert(i, p);
+        return i;
+    }
+
+    // Inline validation for the name dialog. Returns null when the name is usable.
+    public static string ValidateName(string raw, List<Preset> presets)
+    {
+        string n = raw == null ? "" : raw.Trim();
+        if (n.Length == 0) return "Enter a name.";
+        if (n.Length > MaxNameLength) return "Use 40 characters or fewer.";
+        if (n.IndexOf('[') >= 0 || n.IndexOf(']') >= 0) return "Names cannot contain [ or ].";
+        if (presets != null)
+            for (int i = 0; i < presets.Count; i++)
+                if (string.Compare(presets[i].Name, n, StringComparison.OrdinalIgnoreCase) == 0)
+                    return "A preset named " + '"' + n + '"' + " already exists.";
+        return null;
     }
 }
 
@@ -1008,6 +1254,189 @@ class PillButton : Smooth
 }
 
 // ---------------------------------------------------------------------------------------------
+// Themed modal cards for the Save Preset flow. A stock MessageBox would look nothing like the
+// app: these are the same dark card, rounded corners and pill buttons as the settings window.
+abstract class ModalCard : Form
+{
+    protected readonly string TitleText;
+    protected readonly Font TitleFont = Theme.Ui(16, FontStyle.Bold), BodyFont = Theme.Ui(13);
+    protected static readonly Color ErrorRed = Color.FromArgb(255, 122, 122);
+    Point dragFrom; bool dragging;
+
+    protected ModalCard(string title, int w, int h)
+    {
+        TitleText = title;
+        Text = title;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterParent;
+        AutoScaleMode = AutoScaleMode.None;
+        BackColor = Theme.Card;
+        ForeColor = Theme.Text;
+        KeyPreview = true;
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw, true);
+        ClientSize = new Size(w, h);
+        UpdateRegion();
+    }
+
+    void UpdateRegion()
+    {
+        if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
+        using (var path = Theme.Round(new RectangleF(0, 0, ClientSize.Width, ClientSize.Height), Theme.P(10)))
+        {
+            Region old = Region;
+            Region = new Region(path);
+            if (old != null) old.Dispose();
+        }
+    }
+    protected override void OnResize(EventArgs e) { base.OnResize(e); UpdateRegion(); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Theme.Card);
+        Theme.Stroke(g, Theme.CardBorder, new RectangleF(0.5f, 0.5f, ClientSize.Width - 1f, ClientSize.Height - 1f), Theme.P(10), 1);
+        Theme.Draw(g, TitleText, TitleFont, Theme.Text, Theme.P(24), Theme.P(18));
+    }
+
+    // Escape and the Cancel pill both come here: close with DialogResult.Cancel, write nothing.
+    public void Cancel() { DialogResult = DialogResult.Cancel; Close(); }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.Escape) { Cancel(); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    // The card is borderless, so let the header drag it.
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Left && e.Y < Theme.P(48)) { dragging = true; dragFrom = PointToScreen(e.Location); }
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (!dragging) return;
+        Point p = PointToScreen(e.Location);
+        Location = new Point(Location.X + p.X - dragFrom.X, Location.Y + p.Y - dragFrom.Y);
+    }
+    protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); dragging = false; }
+
+    protected override void Dispose(bool d)
+    {
+        if (d) { TitleFont.Dispose(); BodyFont.Dispose(); }
+        base.Dispose(d);
+    }
+}
+
+enum SaveChoice { Overwrite, SaveAsNew, Cancel }
+
+// Overwrite "<active preset>" / Save As New / Cancel, all in the app's own language.
+class SavePresetDialog : ModalCard
+{
+    public SaveChoice Choice = SaveChoice.Cancel;
+    public Func<string> OnOverwrite;   // null = written, else the message to show while staying open
+
+    readonly string line1, line2;
+    string error;
+
+    public SavePresetDialog(string presetName) : base("Save preset", Theme.P(560), Theme.P(232))
+    {
+        line1 = "Changes to " + '"' + presetName + '"' + " are not saved yet.";
+        line2 = "Overwrite that preset, or keep the new values as a separate preset.";
+
+        Font bf = Theme.Ui(14, FontStyle.Bold);
+        string ow = "Overwrite " + '"' + presetName + '"';
+        int owW = Math.Max(Theme.P(150), Theme.Measure(ow, bf) + Theme.P(36));
+        int nwW = Math.Max(Theme.P(128), Theme.Measure("Save As New", bf) + Theme.P(36));
+        int cwW = Math.Max(Theme.P(96), Theme.Measure("Cancel", bf) + Theme.P(36));
+        bf.Dispose();
+
+        int body = Math.Max(Theme.Measure(line1, BodyFont), Theme.Measure(line2, BodyFont)) + Theme.P(48);
+        int need = Theme.P(48) + owW + Theme.P(12) + nwW + Theme.P(12) + cwW;
+        int w = Math.Max(Theme.P(560), Math.Max(need, body));
+        ClientSize = new Size(w, Theme.P(232));
+
+        int y = ClientSize.Height - Theme.P(24) - Theme.P(36);
+        PillButton cancel = new PillButton { Text = "Cancel", Bounds = new Rectangle(w - Theme.P(24) - cwW, y, cwW, Theme.P(36)) };
+        PillButton saveNew = new PillButton { Text = "Save As New", Bounds = new Rectangle(cancel.Left - Theme.P(12) - nwW, y, nwW, Theme.P(36)) };
+        PillButton over = new PillButton { Text = ow, Primary = true, Bounds = new Rectangle(saveNew.Left - Theme.P(12) - owW, y, owW, Theme.P(36)) };
+        cancel.Click += (s, e) => Cancel();
+        saveNew.Click += (s, e) => { Choice = SaveChoice.SaveAsNew; DialogResult = DialogResult.OK; Close(); };
+        over.Click += (s, e) =>
+        {
+            string err = OnOverwrite == null ? null : OnOverwrite();
+            if (err != null) { error = err; Invalidate(); return; }
+            Choice = SaveChoice.Overwrite; DialogResult = DialogResult.OK; Close();
+        };
+        Controls.Add(over); Controls.Add(saveNew); Controls.Add(cancel);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        Theme.Draw(g, line1, BodyFont, Theme.Text, Theme.P(24), Theme.P(56));
+        Theme.Draw(g, line2, BodyFont, Theme.Sub, Theme.P(24), Theme.P(80));
+        if (error != null) Theme.Draw(g, error, BodyFont, ErrorRed, Theme.P(24), Theme.P(112));
+    }
+}
+
+// Name prompt for Save As New. Validation is shown inside the card, never in a MessageBox.
+class NameDialog : ModalCard
+{
+    public Func<string, string> Commit;   // name -> null when saved, else the inline message
+    readonly TextBox box;
+    string error;
+
+    public NameDialog() : base("Save as new preset", Theme.P(520), Theme.P(252))
+    {
+        box = new TextBox();
+        box.BorderStyle = BorderStyle.FixedSingle;
+        box.Font = Theme.Ui(14);
+        box.MaxLength = 60;                 // long names must be typeable so they can be rejected inline
+        box.BackColor = Color.FromArgb(30, 30, 30);
+        box.ForeColor = Color.White;
+        box.Bounds = new Rectangle(Theme.P(24), Theme.P(84), ClientSize.Width - Theme.P(48), Theme.P(26));
+        box.TextChanged += (s, e) => { if (error != null) { error = null; Invalidate(); } };
+        box.KeyDown += (s, e) =>
+        {
+            if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Accept(); }
+            else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; Cancel(); }
+        };
+
+        int y = ClientSize.Height - Theme.P(24) - Theme.P(36);
+        PillButton cancel = new PillButton { Text = "Cancel", Bounds = new Rectangle(ClientSize.Width - Theme.P(24) - Theme.P(96), y, Theme.P(96), Theme.P(36)) };
+        PillButton ok = new PillButton { Text = "OK", Primary = true, Bounds = new Rectangle(cancel.Left - Theme.P(12) - Theme.P(104), y, Theme.P(104), Theme.P(36)) };
+        cancel.Click += (s, e) => Cancel();
+        ok.Click += (s, e) => Accept();
+        Controls.Add(box); Controls.Add(ok); Controls.Add(cancel);
+    }
+
+    void Accept()
+    {
+        string err = Commit == null ? null : Commit(box.Text);
+        if (err != null) { error = err; Invalidate(); return; }
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    protected override void OnShown(EventArgs e) { base.OnShown(e); box.Focus(); box.SelectAll(); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        Theme.Draw(g, "Give the new preset a name.", BodyFont, Theme.Sub, Theme.P(24), Theme.P(56));
+        if (error != null) Theme.Draw(g, error, BodyFont, ErrorRed, Theme.P(24), Theme.P(120));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Monitor layout diagram: every display at its true Windows Display-Settings position.
 // Click a display to select it, wheel to zoom (anchored at the cursor), drag to pan,
 // double-click to reset to fit.
@@ -1284,7 +1713,7 @@ class SettingsForm : Form
     ToggleSwitch enabledSw, cursorSw, windowSw, startupSw, fullscreenSw;
     MonitorMap map;
     Slider hz;
-    PillButton detect, detectAll, defaults, presetBtn, github;
+    PillButton detect, detectAll, defaults, presetBtn, github, saveBtn;
     Slider cStrength, cShutter, cSpeed, cCount, cLead, cFalloff, cPost, cNative;
     Slider wStrength, wShutter, wSpeed, wCount, wLead, wFalloff, wPost;
     RowInfo wtRow;                 // "Paint on top of window" row inside the Window trail card
@@ -1294,10 +1723,13 @@ class SettingsForm : Form
     int selIndex = -1;
     bool syncing;
 
-    // --- presets: the built-in list, plus the state the (follow-up) Save Preset button needs ---
-    readonly List<Preset> presets = Preset.BuiltIn();
-    string activePreset;           // name of the look last applied; null = hand-tuned / none
+    // --- presets: the merged list (built-ins + presets.ini), plus the Save Preset state ---
+    readonly List<Preset> presets = PresetStore.Load();
+    string activePreset;           // name of the look last applied or saved; null = none yet
+    int activeIndex = -1;          // its position in presets: the authority for Overwrite
     Preset applied;                // that look's values at the moment it was applied
+    bool saveWanted;               // Save Preset should show (the control's Visible only takes effect
+                                   // once the form is visible, so the intent is kept here too)
     PresetMenu presetMenu;
     DateTime presetClosed = DateTime.MinValue;
 
@@ -1397,15 +1829,20 @@ class SettingsForm : Form
             Active = () => !App.Paused && App.S.WindowBlur
         };
         windowTopSw = new ToggleSwitch { Location = new Point(Theme.P(WX + WW - 20 - 44), Theme.P(CY + 499 + 12)) };
-        windowTopSw.Toggled += (s, e) => { App.S.WindowOnTop = windowTopSw.On; App.Commit(); };
+        windowTopSw.Toggled += (s, e) => { App.S.WindowOnTop = windowTopSw.On; App.Commit(); UpdateSave(); };
         Controls.Add(windowTopSw);
 
         // --- Footer band (drawn in OnPaint): version, licence, presets, repo ---
         presetBtn = new PillButton { Text = "Presets", Bounds = Rc(948, 724, 168, 36) };
         presetBtn.Click += (s, e) => ShowPresetMenu();
+        // Save Preset fills the gap left of Presets (768..936: 12 px clear of it) and only shows
+        // while the sliders deviate from the applied preset. Hidden also means disabled and out of
+        // the Tab order, so it can neither be seen, clicked nor reached with the keyboard.
+        saveBtn = new PillButton { Text = "Save Preset", Bounds = Rc(768, 724, 168, 36), Visible = false, Enabled = false, TabStop = false };
+        saveBtn.Click += (s, e) => ShowSaveDialog();
         github = new PillButton { Text = "View on GitHub", Primary = true, Bounds = Rc(1128, 724, 168, 36) };
         github.Click += (s, e) => App.OpenUrl(App.Repo);
-        Controls.Add(presetBtn); Controls.Add(github);
+        Controls.Add(saveBtn); Controls.Add(presetBtn); Controls.Add(github);
 
         LoadMonitors();
         Sync();
@@ -1610,6 +2047,7 @@ class SettingsForm : Form
         if (i < 0 || i >= presets.Count) return;
         Preset p = presets[i];
         p.Apply();
+        activeIndex = i;
         activePreset = p.Name;
         applied = p.Clone();
         App.Commit();
@@ -1626,6 +2064,94 @@ class SettingsForm : Form
         presetMenu = new PresetMenu(presets, ApplyPreset);
         presetMenu.FormClosed += (s, e) => { presetClosed = DateTime.UtcNow; };
         presetMenu.ShowAbove(RectangleToScreen(presetBtn.Bounds));
+    }
+
+    // --- Save Preset -------------------------------------------------------------------------
+
+    // Dirty = the live look differs from the applied preset on any of the 16 values it owns.
+    // Pure comparison: never writes App.S, never raises App.Changed, so it cannot loop with Sync().
+    // With no preset applied there is nothing to save against, so the button stays away.
+    public bool Dirty { get { return App.S != null && applied != null && !applied.Matches(App.S); } }
+
+    public bool SaveButtonWanted { get { return saveWanted; } }
+    public List<Preset> Presets { get { return presets; } }
+    public string ActivePresetName { get { return activePreset; } }
+
+    // The only thing the dirty flag is allowed to do: show/hide and enable/disable the pill.
+    void UpdateSave()
+    {
+        bool d = Dirty;
+        saveWanted = d;
+        if (saveBtn.Visible != d) saveBtn.Visible = d;
+        saveBtn.Enabled = d;
+        saveBtn.TabStop = d;
+    }
+
+    public void NoteSettingsChanged() { UpdateSave(); }
+
+    void ShowSaveDialog()
+    {
+        if (applied == null || activeIndex < 0 || activeIndex >= presets.Count) return;
+        if (presetMenu != null && !presetMenu.IsDisposed) presetMenu.Close();
+        SaveChoice choice;
+        using (var d = new SavePresetDialog(presets[activeIndex].Name))
+        {
+            d.OnOverwrite = delegate { return OverwriteActive(); };
+            if (d.ShowDialog(this) != DialogResult.OK) return;   // Cancel / Escape: nothing written
+            choice = d.Choice;
+        }
+        if (choice == SaveChoice.SaveAsNew) ShowNameDialog();
+    }
+
+    void ShowNameDialog()
+    {
+        using (var d = new NameDialog())
+        {
+            d.Commit = delegate(string name) { return SaveAsNew(name); };
+            d.ShowDialog(this);
+        }
+    }
+
+    // Replace the active preset's 16 values with what is on screen, keeping its name and place.
+    // Built-ins overwrite exactly like customs. Returns null on success, else the inline message.
+    public string OverwriteActive()
+    {
+        if (activeIndex < 0 || activeIndex >= presets.Count) return "That preset is no longer available.";
+        Preset target = presets[activeIndex];
+        Preset before = target.Clone();
+        target.CopyValuesFrom(Preset.Capture(target.Name));
+        try { PresetStore.Save(presets); }
+        catch (Exception)
+        {
+            target.CopyValuesFrom(before);
+            return "Could not write presets.ini. Nothing was changed.";
+        }
+        applied = target.Clone();
+        UpdateSave();
+        Invalidate();
+        return null;
+    }
+
+    // Keep the current look as a new preset, make it active and store it. Returns null on success.
+    public string SaveAsNew(string rawName)
+    {
+        string err = PresetStore.ValidateName(rawName, presets);
+        if (err != null) return err;
+        Preset p = Preset.Capture(rawName.Trim());
+        int prevIndex = activeIndex; string prevName = activePreset; Preset prevApplied = applied;
+        activeIndex = PresetStore.InsertCustom(presets, p);
+        activePreset = p.Name;
+        applied = p.Clone();
+        try { PresetStore.Save(presets); }
+        catch (Exception)
+        {
+            presets.RemoveAt(activeIndex);
+            activeIndex = prevIndex; activePreset = prevName; applied = prevApplied;
+            return "Could not write presets.ini. Nothing was changed.";
+        }
+        UpdateSave();
+        Invalidate();
+        return null;
     }
 
     CardInfo AddCard(int x, int y, int w, int h, string glyph, string title, string desc, Func<bool> active)
@@ -1655,7 +2181,7 @@ class SettingsForm : Form
         {
             if (syncing) return;
             apply(sl.Value);
-            App.Commit(); Invalidate(hzCard.R);
+            App.Commit(); UpdateSave(); Invalidate(hzCard.R);
         };
         Controls.Add(sl); return sl;
     }
@@ -1673,6 +2199,7 @@ class SettingsForm : Form
         windowTopSw.Enabled = live && s.WindowBlur;
         SyncSliders();
         syncing = false;
+        UpdateSave();      // pure: compares App.S with the applied preset, touches only the pill
         Invalidate();
     }
 
