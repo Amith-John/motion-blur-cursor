@@ -11,7 +11,8 @@ Website: **https://amith-john.github.io/motion-blur-cursor/** · Download: **[Wi
 </p>
 
 - **Frame-blend blur**, not a cursor trail: the smear covers only the last ~25 ms of movement and disappears the moment you stop.
-- **Uses your real cursor** (any scheme, size or shape).
+- **Uses your real cursor**, at the size you've set in Windows (any scheme, shape or size): the smear
+  copies are scaled to match the pointer exactly, so a large cursor gets a large smear.
 - **Dragged windows** get the same smear behind them; the window itself stays sharp.
 - **Starts right at the cursor tip**: it predicts a few milliseconds ahead to cancel the display delay overlays normally have.
 - **Light**: ~0.2% CPU when the mouse is still, pauses in fullscreen apps and games.
@@ -39,7 +40,14 @@ Settings live in `~/Library/Application Support/MotionBlurCursor/settings.ini`. 
 
 - **Right-click** the tray icon: **Pause / Resume**, quick **Cursor blur** / **Window blur** switches, **Settings**, **Exit**.
 - **Left-click** the tray icon to open the **Settings window**:
-  - **Display refresh rate**: drag the slider, click a mark (60 / 120 / 144 / 240), click the number to type any rate (30–500 Hz), or press **Detect** to read it from your screen. The blur timing is tuned to match.
+  - **Multiple monitors, each with its own refresh rate.** The Settings window draws your monitors
+    exactly as they sit in Windows Display Settings. Click one to select it, then drag the slider,
+    click a mark (60 / 120 / 144 / 240), click the number to type any rate (30–500 Hz), or press
+    **Detect** to read that screen's rate. The blur timing follows the pointer: move onto another
+    monitor and the timing swaps to that monitor's rate in the same frame.
+  - **Detect all** reads every monitor's rate at once, and **Defaults** clears your overrides and
+    derives the ideal timing for each monitor from the table further down. The diagram scales to
+    fit any monitor layout; drag to pan and use the scroll wheel to zoom if you want a closer look.
   - Separate switches for **cursor blur** and **window blur**, plus **Launch at startup** and **Pause in fullscreen**.
   - Sliders for each trail: **Strength**, **Blur length**, **Min. speed** (slow moves stay sharp), **Smoothness**, and **Gap fix**.
   - The **On / Paused** switch at the top turns everything off (and is remembered after a restart).
@@ -66,13 +74,18 @@ Everything below can be changed in the Settings window. The file is only needed 
 | `MinSpeed` | `600` | Only blur the cursor above this speed (px/s), so slow moves stay sharp. 0 = always |
 | `WindowMinSpeed` | `400` | Same for dragged windows |
 | `RefreshHz` | `240` | Your display refresh rate (set by the Settings window, which derives the timing from it) |
+| `MonHz.<device>` | *(none)* | Per-monitor refresh rate, one line per monitor, e.g. `MonHz.\\.\DISPLAY1=180`. Delete a line and that monitor auto-detects. Written by **Detect** / **Detect all** |
 | `Enabled` | `1` | Master switch (0 = paused) |
 
 Save the file, then choose **Reload settings** from the tray menu.
 
 ## Match the settings to your refresh rate
 
-> **Easiest:** open Settings (click the tray icon) and set **Display refresh rate**, or press **Detect**. The timing below is filled in for you, for any rate from 30 to 500 Hz.
+> **Easiest:** open Settings (click the tray icon) and press **Detect all**. Every monitor gets the timing below, interpolated for its own rate, for any rate from 30 to 500 Hz.
+
+Mixing a 180 Hz centre screen with 75 Hz side screens and a 60 Hz TV is fine: each monitor keeps its
+own timing, and the blur swaps over the moment the pointer crosses onto a different screen. Dragged
+windows use the timing of the monitor the window is on.
 
 The overlay redraws once per display frame, so on a lower refresh rate each copy has to cover a longer step (`ShutterMs`), and the screen delay the smear has to make up for is longer (`LeadMs` ≈ 1.5 frames). Values the Settings window uses:
 
@@ -100,7 +113,7 @@ The exe is written to `dist\Blurr.exe`.
 
 ## How it works
 
-- **Cursor:** a ring buffer records the pointer position every display frame. Each frame, copies of the current cursor image are placed along the path from the last `ShutterMs`, each as a tiny click-through layered window with equal low opacity, so they merge into one smear. Opacity adapts to how many copies overlap at the current speed.
+- **Cursor:** a ring buffer records the pointer position every display frame. Each frame, copies of the current cursor image are placed along the path from the last `ShutterMs`, each as a tiny click-through layered window with equal low opacity, so they merge into one smear. Opacity adapts to how many copies overlap at the current speed. Windows hands back the unscaled cursor icon, so the copies are resized to the pointer size set in Windows (read from `HKCU\Control Panel\Cursors\CursorBaseSize`, scaled by the monitor's DPI) and the hotspot scales with them.
 - **Windows:** a WinEvent hook detects window drags (`EVENT_SYSTEM_MOVESIZESTART`). The window is captured once as it looks on screen, and faint click-through copies of that snapshot are placed along its recent path, just below the real window in z-order. Click-through matters: copies the mouse can hit would become drop targets and break drag-and-drop.
 - Frames are paced with `DwmFlush`, so it runs at your display's refresh rate and sleeps when nothing moves.
 
@@ -108,7 +121,7 @@ The exe is written to `dist\Blurr.exe`.
 
 These are known and on the list. They'll be fixed in a future version:
 
-- [ ] **Smear looks slightly rotated when moving in circles.** During circular movement, the trail leans a little to the right of the actual path.
+- [x] **Smear looks slightly rotated when moving in circles.** The look-ahead now follows the curve instead of a straight tangent.
 - [ ] **"Shake to locate" (macOS) / enlarged cursor looks bad.** When the cursor grows while you shake the mouse, the trail doesn't follow the size change cleanly.
 - [x] **Better icons.** New app icon and tray / menu bar icon.
 - [x] **Refresh-rate picker (Windows).** 60 / 120 / 144 / 165 / 240 Hz in the Settings window.

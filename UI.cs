@@ -1,4 +1,4 @@
-// Blurr (motion blur cursor) - tray menu and settings window (Windows 11 style, dark, custom drawn).
+﻿// Blurr (motion blur cursor) - tray menu and settings window (Windows 11 style, dark, custom drawn).
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -195,7 +195,7 @@ static class App
     public static Renderer R;
     public static NotifyIcon Tray;
     public static event Action Changed;
-    public const string Version = "1.2.2";
+    public const string Version = "1.3.0";
     public const string Repo = "https://github.com/Amith-John/motion-blur-cursor";
 
     static Thread worker;
@@ -780,21 +780,291 @@ class PillButton : Smooth
 }
 
 // ---------------------------------------------------------------------------------------------
+// Monitor layout diagram: every display at its true Windows Display-Settings position.
+// Click a display to select it, wheel to zoom (anchored at the cursor), drag to pan,
+// double-click to reset to fit.
+class MonitorMap : Control
+{
+    public MonitorInfo[] Items = new MonitorInfo[0];
+    public event EventHandler SelectionChanged;
+    // Effective rate per monitor (a saved override wins over the detected rate): what the tiles show.
+    public int[] Rates = new int[0];
+
+    int selected = -1, hover = -1;
+    float zoom = 1f;
+    PointF pan = PointF.Empty;
+    bool drag, moved;
+    Point downAt;
+    PointF panAt;
+    const float MinZoom = 0.5f, MaxZoom = 6f;
+
+    readonly Font idxFont = Theme.Ui(15, FontStyle.Bold), hzFont = Theme.Ui(10.5f);
+
+    public MonitorMap()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw, true);
+        BackColor = Theme.Card;
+    }
+
+    public int Selected
+    {
+        get { return selected; }
+        set
+        {
+            int v = value < 0 || value >= Items.Length ? -1 : value;
+            if (v == selected) return;
+            selected = v;
+            Invalidate();
+        }
+    }
+
+    // Re-set the list, keeping the selection by device name; else the primary, else the first.
+    public void SetRates(int[] rates) { Rates = rates == null ? new int[0] : rates; Invalidate(); }
+
+    public void Refresh(MonitorInfo[] items)
+    {
+        string keep = selected >= 0 && selected < Items.Length ? Items[selected].Device : null;
+        Items = items == null ? new MonitorInfo[0] : items;
+        int idx = -1;
+        if (keep != null) for (int i = 0; i < Items.Length; i++) if (Items[i].Device == keep) { idx = i; break; }
+        if (idx < 0) for (int i = 0; i < Items.Length; i++) if (Items[i].Primary) { idx = i; break; }
+        if (idx < 0 && Items.Length > 0) idx = 0;
+        selected = idx;
+        hover = -1;
+        Invalidate();
+    }
+
+    // --- geometry: virtual-desktop pixels -> control pixels ---
+
+    // Bounding box of every monitor, in virtual-desktop pixels.
+    bool Box(out float x, out float y, out float w, out float h)
+    {
+        x = 0; y = 0; w = 0; h = 0;
+        int x0 = int.MaxValue, y0 = int.MaxValue, x1 = int.MinValue, y1 = int.MinValue;
+        for (int i = 0; i < Items.Length; i++)
+        {
+            var m = Items[i];
+            if (m.W <= 0 || m.H <= 0) continue;
+            if (m.X < x0) x0 = m.X;
+            if (m.Y < y0) y0 = m.Y;
+            if (m.X + m.W > x1) x1 = m.X + m.W;
+            if (m.Y + m.H > y1) y1 = m.Y + m.H;
+        }
+        if (x1 <= x0 || y1 <= y0) return false;
+        x = x0; y = y0; w = x1 - x0; h = y1 - y0;
+        return true;
+    }
+
+    // Uniform scale that fits the whole layout into the control minus a 10 px margin.
+    float FitScale()
+    {
+        float bx, by, bw, bh;
+        if (!Box(out bx, out by, out bw, out bh)) return 1f;
+        float aw = Width - 2 * Theme.P(10), ah = Height - 2 * Theme.P(10);
+        if (aw < 8 || ah < 8) return 1f;
+        float s = Math.Min(aw / bw, ah / bh);
+        return s > 0 ? s : 1f;
+    }
+
+    // A monitor's on-screen rectangle at the current zoom and pan.
+    RectangleF RectOf(MonitorInfo m)
+    {
+        float bx, by, bw, bh;
+        if (!Box(out bx, out by, out bw, out bh)) return RectangleF.Empty;
+        float s = FitScale() * zoom;
+        float cx = Width / 2f + pan.X, cy = Height / 2f + pan.Y;
+        float ox = bx + bw / 2f, oy = by + bh / 2f;
+        return new RectangleF(cx + (m.X - ox) * s, cy + (m.Y - oy) * s, m.W * s, m.H * s);
+    }
+
+    static float Clamp(float v, float lo, float hi)
+    {
+        if (lo > hi) { float c = (lo + hi) / 2f; lo = c; hi = c; }
+        return v < lo ? lo : v > hi ? hi : v;
+    }
+
+    // Keep at least 25% of the diagram inside the control.
+    void ClampPan()
+    {
+        float bx, by, bw, bh;
+        if (!Box(out bx, out by, out bw, out bh) || Width <= 0 || Height <= 0) { pan = PointF.Empty; return; }
+        float s = FitScale() * zoom, w = bw * s, h = bh * s;
+        float l = Width / 2f - w / 2f, t = Height / 2f - h / 2f; // diagram rect at pan = 0
+        pan = new PointF(Clamp(pan.X, 0.25f * w - (l + w), Width - 0.25f * w - l),
+                         Clamp(pan.Y, 0.25f * h - (t + h), Height - 0.25f * h - t));
+    }
+
+    int HitTest(Point p)
+    {
+        for (int i = 0; i < Items.Length; i++)
+        {
+            var r = RectOf(Items[i]);
+            if (r.Width > 1 && r.Height > 1 && r.Contains(p.X, p.Y)) return i;
+        }
+        return -1;
+    }
+
+    // --- input ---
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        Focus();
+        drag = true; moved = false; downAt = e.Location; panAt = pan; Capture = true;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (drag)
+        {
+            int dx = e.X - downAt.X, dy = e.Y - downAt.Y;
+            if (!moved && Math.Abs(dx) + Math.Abs(dy) > Theme.P(3)) moved = true;
+            if (moved) { pan = new PointF(panAt.X + dx, panAt.Y + dy); ClampPan(); Invalidate(); }
+            Cursor = Cursors.SizeAll;
+            return;
+        }
+        int h = HitTest(e.Location);
+        if (h != hover) { hover = h; Invalidate(); }
+        Cursor = h >= 0 && Enabled ? Cursors.Hand : Cursors.Default;
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button != MouseButtons.Left) return;
+        bool wasDrag = moved;
+        drag = false; moved = false; Capture = false;
+        if (wasDrag) return;
+        int h = HitTest(e.Location);
+        if (h < 0 || h == selected) return;
+        selected = h;
+        Invalidate();
+        if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        hover = -1;
+        if (!drag) Cursor = Cursors.Default;
+        Invalidate();
+    }
+
+    // Wheel zooms about the cursor: the point under it stays under it.
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        float nz = zoom * (e.Delta > 0 ? 1.2f : 1f / 1.2f);
+        nz = Math.Max(MinZoom, Math.Min(MaxZoom, nz));
+        if (Math.Abs(nz - zoom) < 0.0001f) return;
+        float r = nz / zoom;
+        float px = e.X - Width / 2f - pan.X, py = e.Y - Height / 2f - pan.Y;
+        pan = new PointF(pan.X - px * (r - 1f), pan.Y - py * (r - 1f));
+        zoom = nz;
+        ClampPan();
+        Invalidate();
+    }
+
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        base.OnMouseDoubleClick(e);
+        if (e.Button != MouseButtons.Left) return;
+        zoom = 1f; pan = PointF.Empty;
+        Invalidate();
+    }
+
+    protected override void OnResize(EventArgs e) { base.OnResize(e); ClampPan(); }
+    protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+
+    // --- painting ---
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(BackColor);
+        if (Items.Length == 0)
+        {
+            Theme.DrawCentered(g, "No monitors detected", hzFont, Theme.Dim, ClientRectangle);
+            return;
+        }
+        Color txt = Enabled ? Theme.Text : Theme.Dim, sub = Enabled ? Theme.Sub : Theme.Dim;
+        for (int i = 0; i < Items.Length; i++)
+        {
+            var m = Items[i];
+            var r = RectOf(m);
+            if (r.Width < 2 || r.Height < 2) continue;
+            bool sel = i == selected;
+            float rad = Math.Min(Theme.P(4), Math.Min(r.Width, r.Height) * 0.3f);
+            Theme.Fill(g, sel ? Theme.Mix(Theme.Card, Color.White, 0.07f) : Theme.Card, r, rad);
+            if (sel) Theme.Stroke(g, Enabled ? Theme.Accent : Theme.Dim, Inset(r, 1f), rad, 2);
+            else if (i == hover && Enabled) Theme.Stroke(g, Theme.Accent, Inset(r, 0.5f), rad, 1);
+            else Theme.Stroke(g, Theme.CardBorder, Inset(r, 0.5f), rad, 1);
+
+            string num = (i + 1).ToString();
+            int eff = (Rates.Length > i && Rates[i] > 0) ? Rates[i] : m.Hz;
+            string hzs = eff > 0 ? eff + " Hz" : null;
+            int ih = idxFont.Height, hh = hzFont.Height;
+            bool both = hzs != null && r.Width >= Theme.P(46) && r.Height >= Theme.P(34)
+                        && Theme.Measure(hzs, hzFont) <= r.Width - Theme.P(8)
+                        && ih + hh + Theme.P(2) <= r.Height - Theme.P(4);
+            if (both)
+            {
+                int top = (int)Math.Round(r.Y + (r.Height - (ih + hh + Theme.P(1))) / 2f);
+                Theme.DrawCentered(g, num, idxFont, txt, new Rectangle((int)r.X, top, (int)r.Width, ih));
+                Theme.DrawCentered(g, hzs, hzFont, sub, new Rectangle((int)r.X, top + ih, (int)r.Width, hh));
+            }
+            else if (r.Width >= Theme.P(12) && r.Height >= Theme.P(12))
+                Theme.DrawCentered(g, num, idxFont, txt, new Rectangle((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height));
+
+            if (m.Primary && r.Width > Theme.P(16) && r.Height > Theme.P(16))
+            {
+                float d = Math.Max(3f, Theme.P(6));
+                using (var b = new SolidBrush(Theme.Accent))
+                    g.FillEllipse(b, r.Right - d - Theme.P(4), r.Y + Theme.P(4), d, d);
+            }
+        }
+    }
+
+    static RectangleF Inset(RectangleF r, float n)
+    {
+        return new RectangleF(r.X + n, r.Y + n, Math.Max(0, r.Width - 2 * n), Math.Max(0, r.Height - 2 * n));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { idxFont.Dispose(); hzFont.Dispose(); }
+        base.Dispose(disposing);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Settings window
 class SettingsForm : Form
 {
     class CardInfo { public Rectangle R; public string Glyph, Title, Desc; public Func<bool> Active; }
+    class RowInfo { public Rectangle R; public string Glyph, Title, Desc; public Func<bool> Active; }
 
     readonly List<CardInfo> cards = new List<CardInfo>();
+    readonly List<RowInfo> rows = new List<RowInfo>();
     readonly Font titleFont = Theme.Display(22, FontStyle.Bold), subFont = Theme.Ui(13), cardTitle = Theme.Ui(15, FontStyle.Bold),
         rowTitle = Theme.Ui(14), rowDesc = Theme.Ui(12.5f), glyphFont = Theme.Glyph(18), smallFont = Theme.Ui(12.5f);
 
     ToggleSwitch enabledSw, cursorSw, windowSw, startupSw, fullscreenSw;
+    MonitorMap map;
     Slider hz;
-    PillButton detect;
+    PillButton detect, detectAll, defaults, reset, github;
     Slider cStrength, cShutter, cSpeed, cCount, cLead, wStrength, wShutter, wSpeed, wCount, wLead;
     CardInfo hzCard;
+    MonitorInfo[] monitors = new MonitorInfo[0];
+    int selIndex = -1;
     bool syncing;
+
+    int selY;        // y of the "Monitor N of M - Hz" line, set by LayoutMonitorColumn
+    CardInfo swCard; // the Switches card, stretched to fill whatever the monitor card leaves
 
     static Rectangle Rc(int x, int y, int w, int h) { return new Rectangle(Theme.P(x), Theme.P(y), Theme.P(w), Theme.P(h)); }
 
@@ -807,48 +1077,51 @@ class SettingsForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Theme.Bg; ForeColor = Theme.Text;
         DoubleBuffered = true;
-        ClientSize = new Size(Theme.P(900), Theme.P(834));
+        ClientSize = new Size(Theme.P(900), Theme.P(948));
         KeyPreview = true;
 
         // Header: master on/off
         enabledSw = AddToggle(900 - 24 - 44, 33, Theme.Bg);
         enabledSw.Toggled += (s, e) => { App.Paused = !enabledSw.On; };
 
-        // --- Left column ---
+        // --- Left column: display refresh rate, one rate per monitor ---
         const int LX = 24, LW = 412;
-        hzCard = AddCard(LX, 92, LW, 150, "", "Display refresh rate", "", null);
-        hzCard.Active = () => !App.Paused;
+        hzCard = AddCard(LX, 92, LW, 398, "", "Display refresh rate", "", () => !App.Paused);
+
+        map = new MonitorMap();
+        map.Bounds = Rc(LX + 20, 92 + 64, LW - 40, 176);
+        map.BackColor = Theme.Card;
+        map.SelectionChanged += (s, e) => { selIndex = map.Selected; SyncSliders(); Invalidate(hzCard.R); };
+        Controls.Add(map);
+
         hz = new Slider { Label = "Refresh rate", Suffix = " Hz", Min = Settings.MinHz, Max = 300, EditMax = Settings.MaxHz,
-            Marks = new[] { 60, 120, 144, 240 }, Bounds = Rc(LX + 20, 92 + 64, LW - 40, 78) };
-        hz.ValueChanged += (s, e) => { if (syncing) return; SetRefresh(hz.Value); };
+            Marks = new[] { 60, 120, 144, 240 }, Bounds = Rc(LX + 20, 92 + 264, LW - 40, 70) };
+        hz.ValueChanged += (s, e) => { if (syncing) return; SetHzForSelected(hz.Value); };
         Controls.Add(hz);
-        detect = new PillButton { Text = "Detect", Bounds = Rc(LX + LW - 20 - 86, 92 + 16, 86, 32) };
-        detect.Click += (s, e) => { int d = Display.CurrentHz(); if (d > 0) SetRefresh(d); };
-        Controls.Add(detect);
-        Func<bool> live = () => !App.Paused;
 
-        int y = 252;
-        cursorSw = ToggleCard(LX, ref y, LW, "", "Cursor blur", "Smear behind the mouse pointer",
-            on => App.S.CursorBlur = on, live);
-        windowSw = ToggleCard(LX, ref y, LW, "", "Window blur", "Smear behind app windows you drag",
-            on => App.S.WindowBlur = on, live);
-        startupSw = ToggleCard(LX, ref y, LW, "", "Launch at startup", "Start automatically when you sign in", null, null);
+        detect = new PillButton { Text = "Detect", Bounds = Rc(LX + 20, 92 + 350, 118, 32) };
+        detect.Click += (s, e) => DetectSelected();
+        detectAll = new PillButton { Text = "Detect all", Bounds = Rc(LX + 20 + 126, 92 + 350, 118, 32) };
+        detectAll.Click += (s, e) => DetectAll();
+        defaults = new PillButton { Text = "Defaults", Bounds = Rc(LX + 20 + 252, 92 + 350, 118, 32) };
+        defaults.Click += (s, e) => Defaults();
+        Controls.Add(detect); Controls.Add(detectAll); Controls.Add(defaults);
+
+        // --- Left column: one card, four switch rows ---
+        swCard = AddCard(LX, 506, LW, 298, "", "Switches", "", null);
+        int ry = 560;
+        cursorSw = ToggleRow(LX, ry, LW, "\ue962", "Cursor blur", "Smear behind the mouse pointer",
+            on => App.S.CursorBlur = on, () => !App.Paused); ry += 58;
+        windowSw = ToggleRow(LX, ry, LW, "\ue7c4", "Window blur", "Smear behind app windows you drag",
+            on => App.S.WindowBlur = on, () => !App.Paused); ry += 58;
+        startupSw = ToggleRow(LX, ry, LW, "\ue7e8", "Launch at startup", "Start automatically when you sign in", null, null); ry += 58;
         startupSw.Toggled += (s, e) => App.Startup = startupSw.On;
-        fullscreenSw = ToggleCard(LX, ref y, LW, "", "Pause in fullscreen", "Turn off while games or fullscreen apps run",
-            on => App.S.PauseInFullscreen = on, live);
-
-        // Tips + about / reset cards
-        AddCard(LX, 580, LW, 106, "", "Tips", "Click any value to type an exact number.\nWant slow moves blurred too? Lower Min. speed.", null);
-        AddCard(LX, 696, LW, 114, "", "Blurr " + App.Version, "Free and open source (MIT)", null);
-        var reset = new PillButton { Text = "Reset to defaults", Bounds = Rc(LX + 20, 696 + 62, 180, 36) };
-        reset.Click += (s, e) => ResetDefaults();
-        var gh = new PillButton { Text = "View on GitHub", Primary = true, Bounds = Rc(LX + 212, 696 + 62, 180, 36) };
-        gh.Click += (s, e) => App.OpenUrl(App.Repo);
-        Controls.Add(reset); Controls.Add(gh);
+        fullscreenSw = ToggleRow(LX, ry, LW, "\ue740", "Pause in fullscreen", "Turn off while games or fullscreen apps run",
+            on => App.S.PauseInFullscreen = on, () => !App.Paused);
 
         // --- Right column ---
         const int RX = 456, RW = 420, CY = 92, WY = 456, CH = 354;
-        AddCard(RX, CY, RW, CH, "", "Cursor trail", "Changes apply instantly", () => !App.Paused && App.S.CursorBlur);
+        AddCard(RX, CY, RW, CH, "\ue962", "Cursor trail", "Changes apply instantly", () => !App.Paused && App.S.CursorBlur);
         cStrength = AddSlider(RX, CY, 0, RW, "Strength", "%", 5, 90, v => App.S.Strength = v);
         cShutter = AddSlider(RX, CY, 1, RW, "Blur length", " ms", 8, 60, v => App.S.ShutterMs = v);
         cSpeed = AddSlider(RX, CY, 2, RW, "Min. speed (slow moves stay sharp)", " px/s", 0, 3000, v => App.S.MinSpeed = v);
@@ -856,7 +1129,7 @@ class SettingsForm : Form
         cCount = AddSlider(RX, CY, 3, RW, "Smoothness", " copies", 4, 40, v => App.S.Count = v);
         cLead = AddSlider(RX, CY, 4, RW, "Gap fix (look-ahead)", " ms", 0, 20, v => App.S.LeadMs = v);
 
-        AddCard(RX, WY, RW, CH, "", "Window trail", "For app windows you drag", () => !App.Paused && App.S.WindowBlur);
+        AddCard(RX, WY, RW, CH, "\ue7c4", "Window trail", "For app windows you drag", () => !App.Paused && App.S.WindowBlur);
         wStrength = AddSlider(RX, WY, 0, RW, "Strength", "%", 5, 90, v => App.S.WindowStrength = v);
         wShutter = AddSlider(RX, WY, 1, RW, "Blur length", " ms", 8, 60, v => App.S.WindowShutterMs = v);
         wSpeed = AddSlider(RX, WY, 2, RW, "Min. speed (slow moves stay sharp)", " px/s", 0, 3000, v => App.S.WindowMinSpeed = v);
@@ -864,18 +1137,197 @@ class SettingsForm : Form
         wCount = AddSlider(RX, WY, 3, RW, "Smoothness", " copies", 2, 16, v => App.S.WindowCopies = v);
         wLead = AddSlider(RX, WY, 4, RW, "Gap fix (look-ahead)", " ms", 0, 20, v => App.S.WindowLeadMs = v);
 
+        // --- Footer band (drawn in OnPaint): version, licence, reset, repo ---
+        reset = new PillButton { Text = "Reset to defaults", Bounds = Rc(512, 856, 168, 36) };
+        reset.Click += (s, e) => Defaults();
+        github = new PillButton { Text = "View on GitHub", Primary = true, Bounds = Rc(688, 856, 168, 36) };
+        github.Click += (s, e) => App.OpenUrl(App.Repo);
+        Controls.Add(reset); Controls.Add(github);
+
+        LoadMonitors();
         Sync();
         App.Changed += OnAppChanged;
+        SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
     }
 
     void OnAppChanged() { if (!IsDisposed) Sync(); }
 
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.DarkWindow(Handle, Theme.Bg); }
-    protected override void OnFormClosed(FormClosedEventArgs e) { App.Changed -= OnAppChanged; base.OnFormClosed(e); }
+
+    // Every time the window opens: re-enumerate displays (monitors may have been plugged in since).
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible && IsHandleCreated) { LoadMonitors(); Sync(); }
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        App.Changed -= OnAppChanged;
+        SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
+        base.OnFormClosed(e);
+    }
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == Keys.Escape) { Close(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    // --- monitors: re-enumerate, keep the selected display by device name ---
+    void LoadMonitors()
+    {
+        MonitorInfo[] all = Monitors.All();
+        monitors = all == null ? new MonitorInfo[0] : all;
+        map.Refresh(monitors);
+        selIndex = map.Selected;
+        UpdateRates();
+        LayoutMonitorColumn();
+    }
+
+    // Size the diagram to the arrangement it actually has to show: a 4-across row needs a short
+    // box, a 2x2 stack needs a taller one. The Switches card then takes the rest of the column, so
+    // no card is ever left with dead space, at any monitor count, layout or DPI.
+    void LayoutMonitorColumn()
+    {
+        const int LX = 24, LW = 412, TOP = 92, COL_BOTTOM = 804, PAD = 20;
+        int pad = Theme.P(PAD), left = Theme.P(LX), cardW = Theme.P(LW), mapW = cardW - 2 * pad;
+        int top = Theme.P(TOP), bottom = Theme.P(COL_BOTTOM);
+
+        // Bounding box of every monitor, in virtual-desktop pixels.
+        double bw = 1, bh = 1;
+        if (monitors.Length > 0)
+        {
+            int x0 = int.MaxValue, y0 = int.MaxValue, x1 = int.MinValue, y1 = int.MinValue;
+            for (int i = 0; i < monitors.Length; i++)
+            {
+                MonitorInfo m = monitors[i];
+                if (m.X < x0) x0 = m.X;
+                if (m.Y < y0) y0 = m.Y;
+                if (m.X + m.W > x1) x1 = m.X + m.W;
+                if (m.Y + m.H > y1) y1 = m.Y + m.H;
+            }
+            bw = Math.Max(1, x1 - x0); bh = Math.Max(1, y1 - y0);
+        }
+        // Height the diagram takes when it fills the card width, plus the map's own margin.
+        int fitH = (int)Math.Round((mapW - Theme.P(20)) * bh / bw);
+        int mapH = Math.Max(Theme.P(84), Math.Min(Theme.P(280), fitH + Theme.P(20)));
+
+        // Two passes at most: if the column would overflow, give the diagram less room.
+        for (int pass = 0; pass < 2; pass++)
+        {
+            map.Bounds = new Rectangle(left + pad, top + Theme.P(64), mapW, mapH);
+            selY = map.Bottom + Theme.P(8);
+            int sliderY = selY + Theme.P(22);
+            hz.Bounds = new Rectangle(left + pad, sliderY, mapW, Theme.P(70));
+            int btnY = sliderY + Theme.P(70) + Theme.P(8);
+            detect.Bounds = new Rectangle(left + pad, btnY, Theme.P(118), Theme.P(32));
+            detectAll.Bounds = new Rectangle(left + pad + Theme.P(126), btnY, Theme.P(118), Theme.P(32));
+            defaults.Bounds = new Rectangle(left + pad + Theme.P(252), btnY, Theme.P(118), Theme.P(32));
+            hzCard.R = new Rectangle(left, top, cardW, btnY + Theme.P(32) + Theme.P(16) - top);
+
+            int minSw = Theme.P(226);
+            int over = (hzCard.R.Bottom + Theme.P(16) + minSw) - bottom;
+            if (over <= 0 || pass > 0) break;
+            mapH = Math.Max(Theme.P(64), mapH - over);
+        }
+
+        if (swCard == null) return;
+        int swTop = hzCard.R.Bottom + Theme.P(16);
+        int swH = Math.Max(Theme.P(226), bottom - swTop);
+        if (swTop + swH > bottom) { swH = bottom - swTop; swTop = bottom - swH; }
+        swCard.R = new Rectangle(left, swTop, cardW, swH);
+
+        // Spread the four switch rows evenly through the card, below its heading.
+        int head = Theme.P(52), foot = Theme.P(20), rowH = Theme.P(46);
+        int span = swH - head - foot, n = rows.Count;
+        if (n < 1 || span < rowH) return;
+        int pitch = n > 1 ? (span - rowH) / (n - 1) : rowH;
+        if (pitch < rowH + Theme.P(4)) pitch = rowH + Theme.P(4);
+        int used = pitch * (n - 1) + rowH;
+        int r0 = swTop + head + Math.Max(0, (span - used) / 2);
+        ToggleSwitch[] sw = new ToggleSwitch[] { cursorSw, windowSw, startupSw, fullscreenSw };
+        for (int i = 0; i < n && i < sw.Length; i++)
+        {
+            rows[i].R = new Rectangle(left, r0 + i * pitch, cardW, rowH);
+            if (sw[i] != null) sw[i].Location = new Point(left + cardW - pad - Theme.P(44), r0 + i * pitch + Theme.P(12));
+        }
+        Invalidate();
+    }
+
+    // Tiles and the slider must show the rate actually in effect: a saved override wins over the
+    // rate Windows reports, so a hand-edited settings.ini or a Detect is reflected immediately.
+    void UpdateRates()
+    {
+        int[] eff = new int[monitors.Length];
+        for (int i = 0; i < monitors.Length; i++) eff[i] = App.S.HzFor(monitors[i].Device);
+        map.SetRates(eff);
+    }
+
+    void OnDisplayChanged(object sender, EventArgs e)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        if (InvokeRequired) { try { BeginInvoke(new EventHandler(OnDisplayChanged), sender, e); } catch { } return; }
+        LoadMonitors();
+        Sync();
+    }
+
+    string SelDevice()
+    {
+        return selIndex >= 0 && selIndex < monitors.Length ? monitors[selIndex].Device : null;
+    }
+
+    // The selected monitor's rate: its override, else its live rate, else the shared rate.
+    int SelHz()
+    {
+        string d = SelDevice();
+        if (d == null) return App.S.RefreshHz;
+        int v = App.S.HzFor(d);
+        return v > 0 ? v : App.S.RefreshHz;
+    }
+
+    void SetHzForSelected(int v)
+    {
+        string d = SelDevice(); if (d == null) return;
+        App.S.SetHz(d, v);
+        App.S.ApplyRefresh(App.S.HzFor(d));
+        App.Commit();
+        SyncSliders();
+        Invalidate(hzCard.R);
+    }
+
+    // Detect: the selected monitor's live rate, applied to that monitor only.
+    void DetectSelected()
+    {
+        string d = SelDevice(); if (d == null) return;
+        int v = 0;
+        for (int i = 0; i < monitors.Length; i++) if (monitors[i].Device == d) { v = monitors[i].Hz; break; }
+        if (v <= 0) return;
+        App.S.SetHz(d, v);
+        App.S.ApplyRefresh(v);
+        App.Commit(); Sync();
+    }
+
+    void DetectAll()
+    {
+        bool any = false;
+        for (int i = 0; i < monitors.Length; i++)
+            if (monitors[i].Hz > 0) { App.S.SetHz(monitors[i].Device, monitors[i].Hz); any = true; }
+        if (!any) return;
+        App.S.ApplyRefresh(SelHz());
+        App.Commit(); Sync();
+    }
+
+    // Documented defaults: drop every per-monitor override, restore the shared README values.
+    void Defaults()
+    {
+        App.S.ClearMonitorHz();
+        App.S.Strength = 45;
+        App.S.MinSpeed = 600;
+        App.S.WindowStrength = 25;
+        App.S.WindowCopies = 8;
+        App.S.WindowLeadMs = 0;
+        App.S.ApplyRefresh(SelHz());
+        App.Commit(); Sync();
     }
 
     CardInfo AddCard(int x, int y, int w, int h, string glyph, string title, string desc, Func<bool> active)
@@ -890,12 +1342,11 @@ class SettingsForm : Form
         Controls.Add(t); return t;
     }
 
-    ToggleSwitch ToggleCard(int x, ref int y, int w, string glyph, string title, string desc, Action<bool> apply, Func<bool> active)
+    ToggleSwitch ToggleRow(int x, int y, int w, string glyph, string title, string desc, Action<bool> apply, Func<bool> active)
     {
-        cards.Add(new CardInfo { R = Rc(x, y, w, 72), Glyph = glyph, Title = title, Desc = desc, Active = active });
-        var t = AddToggle(x + w - 20 - 44, y + 25, Theme.Card);
+        rows.Add(new RowInfo { R = Rc(x, y, w, 46), Glyph = glyph, Title = title, Desc = desc, Active = active });
+        var t = AddToggle(x + w - 20 - 44, y + 12, Theme.Card);
         if (apply != null) t.Toggled += (s, e) => { apply(t.On); App.Commit(); };
-        y += 82;
         return t;
     }
 
@@ -911,24 +1362,6 @@ class SettingsForm : Form
         Controls.Add(sl); return sl;
     }
 
-    void SetRefresh(int v)
-    {
-        App.S.ApplyRefresh(v);
-        SyncSliders();
-        App.Commit();
-        Invalidate(hzCard.R);
-    }
-
-    void ResetDefaults()
-    {
-        var d = new Settings();
-        d.ApplyRefresh(App.S.RefreshHz);
-        d.Mode = App.S.Mode; d.Size = App.S.Size; d.Color = App.S.Color; d.Enabled = App.S.Enabled;
-        App.S = d;
-        App.Commit();
-        Invalidate();
-    }
-
     void Sync()
     {
         syncing = true;
@@ -937,7 +1370,7 @@ class SettingsForm : Form
         cursorSw.On = s.CursorBlur; windowSw.On = s.WindowBlur; fullscreenSw.On = s.PauseInFullscreen;
         startupSw.On = App.Startup;
         bool live = !App.Paused;
-        cursorSw.Enabled = live; windowSw.Enabled = live; fullscreenSw.Enabled = live; detect.Enabled = live;
+        cursorSw.Enabled = live; windowSw.Enabled = live; fullscreenSw.Enabled = live;
         SyncSliders();
         syncing = false;
         Invalidate();
@@ -947,7 +1380,14 @@ class SettingsForm : Form
     {
         bool was = syncing; syncing = true;
         var s = App.S;
-        hz.Value = s.RefreshHz; hz.Enabled = !App.Paused;
+        int v = SelHz();
+        hz.Value = v > 0 ? v : s.RefreshHz;
+        UpdateRates();
+        bool live = !App.Paused, sel = selIndex >= 0 && selIndex < monitors.Length;
+        hz.Enabled = live && sel;
+        map.Enabled = live;
+        detect.Enabled = live && sel; defaults.Enabled = live && sel;
+        detectAll.Enabled = live && monitors.Length > 0;
         cStrength.Value = s.Strength; cShutter.Value = s.ShutterMs; cSpeed.Value = s.MinSpeed; cCount.Value = s.Count; cLead.Value = s.LeadMs;
         wStrength.Value = s.WindowStrength; wShutter.Value = s.WindowShutterMs; wSpeed.Value = s.WindowMinSpeed; wCount.Value = s.WindowCopies; wLead.Value = s.WindowLeadMs;
         foreach (var c in new[] { cStrength, cShutter, cSpeed, cCount, cLead }) c.Enabled = !App.Paused && s.CursorBlur;
@@ -967,35 +1407,78 @@ class SettingsForm : Form
         string st = App.Paused ? "Paused" : "On";
         Theme.DrawRight(g, st, rowTitle, App.Paused ? Theme.Sub : Theme.Text, enabledSw.Left - Theme.P(12), enabledSw.Top + (enabledSw.Height - rowTitle.Height) / 2);
 
-        foreach (var c in cards)
+        foreach (var c in cards) DrawCard(g, c);
+        foreach (var r in rows) DrawRow(g, r);
+        DrawFooter(g);
+    }
+
+    void DrawCard(Graphics g, CardInfo c)
+    {
+        Theme.Fill(g, Theme.Card, c.R, Theme.P(8));
+        Theme.Stroke(g, Theme.CardBorder, new RectangleF(c.R.X + 0.5f, c.R.Y + 0.5f, c.R.Width - 1, c.R.Height - 1), Theme.P(8), 1);
+        bool active = c.Active == null || c.Active();
+        Color tc = active ? Theme.Text : Theme.Dim, sc = active ? Theme.Sub : Theme.Dim;
+        bool hasGlyph = !string.IsNullOrEmpty(c.Glyph);
+        int gx = c.R.X + Theme.P(20), tx = c.R.X + (hasGlyph ? Theme.P(56) : Theme.P(20));
+        if (c.R.Height <= Theme.P(80))
         {
-            Theme.Fill(g, Theme.Card, c.R, Theme.P(8));
-            Theme.Stroke(g, Theme.CardBorder, new RectangleF(c.R.X + 0.5f, c.R.Y + 0.5f, c.R.Width - 1, c.R.Height - 1), Theme.P(8), 1);
-            bool active = c.Active == null || c.Active();
-            Color tc = active ? Theme.Text : Theme.Dim, sc = active ? Theme.Sub : Theme.Dim;
-            int gx = c.R.X + Theme.P(20), tx = c.R.X + Theme.P(56);
-            if (c.R.Height <= Theme.P(80))
-            {
-                // single-setting row card
-                Theme.DrawGlyph(g, c.Glyph, glyphFont, tc, gx, c.R.Y + (c.R.Height - glyphFont.Height) / 2 + Theme.P(1));
-                Theme.Draw(g, c.Title, rowTitle, tc, tx, c.R.Y + Theme.P(15));
-                Theme.Draw(g, c.Desc, rowDesc, sc, tx, c.R.Y + Theme.P(38));
-            }
-            else
-            {
-                Theme.DrawGlyph(g, c.Glyph, glyphFont, tc, gx, c.R.Y + Theme.P(19));
-                Theme.Draw(g, c.Title, cardTitle, tc, tx, c.R.Y + Theme.P(15));
-                string desc = c == hzCard ? HzDesc() : c.Desc;
-                var lines = desc.Split('\n');
-                for (int i = 0; i < lines.Length; i++)
-                    Theme.Draw(g, lines[i], rowDesc, sc, tx, c.R.Y + Theme.P(39 + i * 20));
-            }
+            if (hasGlyph) Theme.DrawGlyph(g, c.Glyph, glyphFont, tc, gx, c.R.Y + (c.R.Height - glyphFont.Height) / 2 + Theme.P(1));
+            Theme.Draw(g, c.Title, rowTitle, tc, tx, c.R.Y + Theme.P(15));
+            Theme.Draw(g, c.Desc, rowDesc, sc, tx, c.R.Y + Theme.P(38));
+        }
+        else
+        {
+            if (hasGlyph) Theme.DrawGlyph(g, c.Glyph, glyphFont, tc, gx, c.R.Y + Theme.P(19));
+            Theme.Draw(g, c.Title, cardTitle, tc, tx, c.R.Y + Theme.P(15));
+            string desc = c == hzCard ? HzDesc() : c.Desc;
+            var lines = desc.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+                if (lines[i].Length > 0) Theme.Draw(g, lines[i], rowDesc, sc, tx, c.R.Y + Theme.P(39 + i * 20));
+            if (c == hzCard) DrawSelection(g, c.R);
         }
     }
 
-    static string HzDesc()
+    // "Monitor 2 of 4 . 180 Hz" under the diagram.
+    void DrawSelection(Graphics g, Rectangle card)
     {
-        return App.S.TimingMatchesRefresh() ? "Blur timing tuned for " + App.S.RefreshHz + " Hz" : "Custom timing (sliders changed)";
+        Color c = App.Paused ? Theme.Dim : Theme.Sub;
+        string s = "No monitor selected";
+        if (selIndex >= 0 && selIndex < monitors.Length)
+        {
+            var m = monitors[selIndex];
+            int v = App.S.HzFor(m.Device);
+            s = "Monitor " + (selIndex + 1) + " of " + monitors.Length + " \u00b7 " + (v > 0 ? v + " Hz" : "refresh rate unknown");
+            if (m.Primary) s += " \u00b7 primary";
+        }
+        Theme.Draw(g, s, rowDesc, c, card.X + Theme.P(20), selY);
+    }
+
+    void DrawRow(Graphics g, RowInfo r)
+    {
+        bool active = r.Active == null || r.Active();
+        Color tc = active ? Theme.Text : Theme.Dim, sc = active ? Theme.Sub : Theme.Dim;
+        Theme.DrawGlyph(g, r.Glyph, glyphFont, tc, r.R.X + Theme.P(20), r.R.Y + (r.R.Height - glyphFont.Height) / 2 + Theme.P(1));
+        Theme.Draw(g, r.Title, rowTitle, tc, r.R.X + Theme.P(56), r.R.Y + Theme.P(2));
+        Theme.Draw(g, r.Desc, rowDesc, sc, r.R.X + Theme.P(56), r.R.Y + Theme.P(23));
+    }
+
+    void DrawFooter(Graphics g)
+    {
+        var r = Rc(24, 824, 852, 100);
+        Theme.Fill(g, Theme.Card, r, Theme.P(8));
+        Theme.Stroke(g, Theme.CardBorder, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.P(8), 1);
+        Theme.Draw(g, "Blurr " + App.Version, rowTitle, Theme.Text, r.X + Theme.P(20), r.Y + Theme.P(22));
+        Theme.Draw(g, "Free and open source (MIT)", rowDesc, Theme.Sub, r.X + Theme.P(20), r.Y + Theme.P(48));
+    }
+
+    string HzDesc()
+    {
+        int n = monitors.Length;
+        if (n > 1) return n + " monitors \u00b7 timing set per monitor";
+        if (n == 0) return "No monitors detected";
+        int v = SelHz();
+        if (v <= 0) return "Refresh rate unknown";
+        return App.S.TimingMatchesRefresh() ? "Timing tuned for " + v + " Hz" : "Custom timing (sliders changed)";
     }
 
     protected override void Dispose(bool disposing)

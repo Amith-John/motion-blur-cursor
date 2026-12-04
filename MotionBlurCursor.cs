@@ -1,4 +1,4 @@
-// MotionBlurCursor - system-wide version of the "mouse cursor motion blur" CodePen effect.
+﻿// MotionBlurCursor - system-wide version of the "mouse cursor motion blur" CodePen effect.
 // A trail of semi-transparent dots (or copies of the current cursor) chases the pointer,
 // each one starting a little later than the one before, so fast movement smears into a blur.
 // Each dot is a tiny click-through layered window; only positions/alpha change per frame.
@@ -21,8 +21,29 @@ static class N
     [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr h; public uint m; public IntPtr w, l; public uint t; public POINT p; }
     [StructLayout(LayoutKind.Sequential)] public struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT pt; }
     [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; }
+    // MONITORINFOEXW: 104 bytes, the szDevice name is what per-monitor refresh rates are keyed by.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct MONITORINFOEX
+    {
+        public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice;
+    }
+    // DEVMODEW: only the current-settings mode is asked for, to read dmDisplayFrequency.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DEVMODE
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+        public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+        public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+    }
     [StructLayout(LayoutKind.Sequential)] public struct ICONINFO { public bool fIcon; public int xHotspot, yHotspot; public IntPtr hbmMask, hbmColor; }
     public delegate IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l);
+    public delegate bool MonitorEnumProc(IntPtr hMon, IntPtr hdc, ref RECT lprc, IntPtr data);
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct WNDCLASSEX
     {
@@ -54,10 +75,15 @@ static class N
     [DllImport("user32")] public static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+    [DllImport("user32")] public static extern IntPtr MonitorFromPoint(POINT pt, uint f);
     [DllImport("user32")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+    [DllImport("user32", CharSet = CharSet.Unicode, EntryPoint = "GetMonitorInfoW")] public static extern bool GetMonitorInfoEx(IntPtr m, ref MONITORINFOEX mi);
+    [DllImport("user32")] public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc proc, IntPtr data);
+    [DllImport("user32", CharSet = CharSet.Unicode)] public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder sb, int n);
     [DllImport("user32")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
     [DllImport("user32")] public static extern uint GetDpiForSystem();
+    [DllImport("shcore")] public static extern int GetDpiForMonitor(IntPtr hmon, int dpiType, out uint dpiX, out uint dpiY);
     [DllImport("user32")] public static extern bool GetIconInfo(IntPtr h, out ICONINFO ii);
     [DllImport("kernel32")] public static extern IntPtr GetModuleHandle(IntPtr n);
 
@@ -83,6 +109,146 @@ static class N
     [DllImport("user32")] public static extern int SetWindowRgn(IntPtr h, IntPtr rgn, bool redraw);
     [DllImport("dwmapi")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
     [DllImport("winmm")] public static extern uint timeBeginPeriod(uint p);
+}
+
+// One attached display, as the renderer and the Settings window see it.
+public struct MonitorInfo
+{
+    public string Device;   // "\\.\DISPLAY1" (MONITORINFOEX.szDevice, exact)
+    public int X, Y, W, H;  // virtual-desktop pixels, real px (process is per-monitor v2 aware)
+    public bool Primary;
+    public int Hz;          // live refresh rate of that display; 0 = unknown
+}
+
+// Display enumeration. Never null, never throws: a machine that reports nothing gives an empty array.
+public static class Monitors
+{
+    // Every attached monitor, ordered left-to-right then top-to-bottom.
+    public static MonitorInfo[] All()
+    {
+        var acc = new List<MonitorInfo>();
+        try
+        {
+            N.MonitorEnumProc cb = delegate(IntPtr hm, IntPtr hdc, ref N.RECT r, IntPtr data)
+            {
+                var mi = new N.MONITORINFOEX();
+                mi.cbSize = Marshal.SizeOf(typeof(N.MONITORINFOEX));
+                if (N.GetMonitorInfoEx(hm, ref mi)) acc.Add(FromInfo(mi));
+                return true;
+            };
+            N.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, cb, IntPtr.Zero);
+        }
+        catch { }
+        MonitorInfo[] a = acc.ToArray();
+        try { Array.Sort(a, Compare); } catch { }
+        return a;
+    }
+
+    static MonitorInfo FromInfo(N.MONITORINFOEX mi)
+    {
+        var info = new MonitorInfo();
+        info.Device = mi.szDevice == null ? "" : mi.szDevice;
+        info.X = mi.rcMonitor.L; info.Y = mi.rcMonitor.T;
+        info.W = mi.rcMonitor.R - mi.rcMonitor.L;
+        info.H = mi.rcMonitor.B - mi.rcMonitor.T;
+        info.Primary = (mi.dwFlags & 1) != 0; // MONITORINFOF_PRIMARY
+        info.Hz = HzOf(info.Device);
+        return info;
+    }
+
+    // Live refresh rate for one display device; 0 when the driver will not say.
+    public static int HzOf(string device)
+    {
+        if (string.IsNullOrEmpty(device)) return 0;
+        try
+        {
+            var dm = new N.DEVMODE();
+            dm.dmSize = (short)Marshal.SizeOf(typeof(N.DEVMODE));
+            if (!N.EnumDisplaySettings(device, -1, ref dm)) return 0; // ENUM_CURRENT_SETTINGS
+            return dm.dmDisplayFrequency > 1 ? dm.dmDisplayFrequency : 0;
+        }
+        catch { return 0; }
+    }
+
+    // DPI of the monitor containing (x, y). Windows draws the pointer at the size chosen in Settings
+    // scaled by this, so the copies need it to match. Falls back to the system DPI, then to 96.
+    public static int DpiAt(int x, int y)
+    {
+        try
+        {
+            IntPtr hm = N.MonitorFromPoint(new N.POINT { X = x, Y = y }, 2); // MONITOR_DEFAULTTONEAREST
+            if (hm != IntPtr.Zero)
+            {
+                uint dx, dy;
+                if (N.GetDpiForMonitor(hm, 0, out dx, out dy) == 0 && dx > 0) return (int)dx; // MDT_EFFECTIVE_DPI
+            }
+        }
+        catch { }
+        try { uint s = N.GetDpiForSystem(); if (s > 0) return (int)s; } catch { }
+        return 96;
+    }
+
+    // Monitor under a virtual-screen point. Null only if Windows reports no monitor at all.
+    public static MonitorInfo? At(int x, int y)
+    {
+        MonitorInfo[] a = All();
+        for (int i = 0; i < a.Length; i++)
+            if (x >= a[i].X && x < a[i].X + a[i].W && y >= a[i].Y && y < a[i].Y + a[i].H) return a[i];
+        // On a seam between two rects: let Windows pick the nearest and match it by device.
+        try
+        {
+            IntPtr hm = N.MonitorFromPoint(new N.POINT { X = x, Y = y }, 2); // MONITOR_DEFAULTTONEAREST
+            if (hm != IntPtr.Zero)
+            {
+                var mi = new N.MONITORINFOEX();
+                mi.cbSize = Marshal.SizeOf(typeof(N.MONITORINFOEX));
+                if (N.GetMonitorInfoEx(hm, ref mi))
+                {
+                    for (int i = 0; i < a.Length; i++)
+                        if (string.Compare(a[i].Device, mi.szDevice, StringComparison.OrdinalIgnoreCase) == 0) return a[i];
+                    return FromInfo(mi);
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    // Monitor a window is on (MONITOR_DEFAULTTONEAREST), matched back to the enumerated list by device.
+    public static MonitorInfo? ForWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return null;
+        try
+        {
+            IntPtr hm = N.MonitorFromWindow(hwnd, 2);
+            if (hm == IntPtr.Zero) return null;
+            var mi = new N.MONITORINFOEX();
+            mi.cbSize = Marshal.SizeOf(typeof(N.MONITORINFOEX));
+            if (!N.GetMonitorInfoEx(hm, ref mi)) return null;
+            MonitorInfo[] a = All();
+            for (int i = 0; i < a.Length; i++)
+                if (string.Compare(a[i].Device, mi.szDevice, StringComparison.OrdinalIgnoreCase) == 0) return a[i];
+            return FromInfo(mi);
+        }
+        catch { return null; }
+    }
+
+    // Position of a device in All(), or -1 when it is not attached any more.
+    public static int IndexOf(string device)
+    {
+        if (string.IsNullOrEmpty(device)) return -1;
+        MonitorInfo[] a = All();
+        for (int i = 0; i < a.Length; i++)
+            if (string.Compare(a[i].Device, device, StringComparison.OrdinalIgnoreCase) == 0) return i;
+        return -1;
+    }
+
+    static int Compare(MonitorInfo a, MonitorInfo b)
+    {
+        if (a.X != b.X) return a.X < b.X ? -1 : 1;
+        if (a.Y != b.Y) return a.Y < b.Y ? -1 : 1;
+        return string.Compare(a.Device, b.Device, StringComparison.OrdinalIgnoreCase);
+    }
 }
 
 class Settings
@@ -116,6 +282,12 @@ class Settings
     public int RefreshHz = 240;        // display refresh rate the timing values were derived from
     public bool Enabled = true;        // master on/off (also the tray menu's Pause)
     public const int MinHz = 30, MaxHz = 500;
+
+    // Per-monitor refresh rate overrides. Key = device name ("\\.\DISPLAY1"), value = Hz.
+    // A monitor with no entry (or 0) auto-detects its own live rate.
+    public Dictionary<string, int> MonitorHz;
+
+    public Settings() { MonitorHz = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); }
 
     // Tuned timing at known refresh rates; any other rate is interpolated between them.
     // Columns: ShutterMs, Count, LeadMs, WindowShutterMs. Windows need no look-ahead: DWM draws the
@@ -159,7 +331,84 @@ class Settings
         return ShutterMs == v[0] && Count == v[1] && LeadMs == v[2] && WindowShutterMs == v[3] && WindowLeadMs == 0;
     }
 
-    public Settings Clone() { return (Settings)MemberwiseClone(); }
+    // Hz that applies to one monitor: explicit override, else that display's live rate, else RefreshHz.
+    public int HzFor(string device)
+    {
+        int hz;
+        if (!string.IsNullOrEmpty(device) && MonitorHz != null && MonitorHz.TryGetValue(device, out hz) && hz > 0)
+            return Math.Max(MinHz, Math.Min(MaxHz, hz));
+        if (!string.IsNullOrEmpty(device))
+        {
+            MonitorInfo[] all = Monitors.All();
+            for (int i = 0; i < all.Length; i++)
+                if (all[i].Hz > 0 && string.Compare(all[i].Device, device, StringComparison.OrdinalIgnoreCase) == 0)
+                    return Math.Max(MinHz, Math.Min(MaxHz, all[i].Hz));
+        }
+        return Math.Max(MinHz, Math.Min(MaxHz, RefreshHz));
+    }
+
+    // Store a per-monitor override (the Settings window's slider); the monitor then ignores auto-detect.
+    public void SetHz(string device, int hz)
+    {
+        if (string.IsNullOrEmpty(device)) return;
+        if (MonitorHz == null) MonitorHz = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        MonitorHz[device] = Math.Max(MinHz, Math.Min(MaxHz, hz));
+    }
+
+    // Drop every override so all monitors go back to auto-detecting their live rate.
+    public void ClearMonitorHz()
+    {
+        if (MonitorHz == null) MonitorHz = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        else MonitorHz.Clear();
+    }
+
+    // A copy of these settings with the timing for one monitor. Auto mode (the base timing still
+    // matches the refresh table) derives this monitor's timing from its real refresh rate; manual mode
+    // (the user moved the timing sliders) keeps the user's values, which then apply to every monitor.
+    public Settings ForMonitor(string device)
+    {
+        Settings c = Clone();
+        if (TimingMatchesRefresh()) c.ApplyRefresh(c.HzFor(device));
+        return c;
+    }
+
+    // Layered windows to pre-allocate: the largest copy count any attached monitor would ask for,
+    // so a monitor switch only changes how many are drawn and never rebuilds them.
+    public int MaxMonitorCount()
+    {
+        MonitorInfo[] all = Monitors.All();
+        int m = all.Length == 0 ? Count : 0; // nothing reported: fall back to the file's own count
+        for (int i = 0; i < all.Length; i++)
+        {
+            int c = ForMonitor(all[i].Device).Count;
+            if (c > m) m = c;
+        }
+        return Math.Max(1, Math.Min(64, m));
+    }
+
+    // Same for the dragged-window trail: the most copies any attached monitor asks for.
+    public int MaxMonitorWindowCopies()
+    {
+        MonitorInfo[] all = Monitors.All();
+        int m = all.Length == 0 ? WindowCopies : 0;
+        for (int i = 0; i < all.Length; i++)
+        {
+            int c = ForMonitor(all[i].Device).WindowCopies;
+            if (c > m) m = c;
+        }
+        return Math.Max(1, Math.Min(64, m));
+    }
+
+    // MemberwiseClone shares the dictionary reference: the clone needs its own copy or editing one
+    // settings object would silently rewrite every per-monitor override in the other.
+    public Settings Clone()
+    {
+        Settings c = (Settings)MemberwiseClone();
+        c.MonitorHz = MonitorHz == null
+            ? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, int>(MonitorHz, StringComparer.OrdinalIgnoreCase);
+        return c;
+    }
 
     // Opacity of each copy so that N stacked copies add up to the requested total strength.
     public static byte PerCopyAlpha(int strengthPct, int n)
@@ -183,6 +432,17 @@ class Settings
             var line = raw.Trim();
             if (line.Length == 0 || line.StartsWith(";") || line.StartsWith("#")) continue;
             int eq = line.IndexOf('='); if (eq < 0) continue;
+            // MonHz.<device>=<hz>. The device name is taken exactly as written (case and backslashes
+            // preserved); anything that is not a sane rate is skipped so a bad hand-edit cannot brick us.
+            if (line.Length > 6 && string.Compare(line, 0, "monhz.", 0, 6, StringComparison.OrdinalIgnoreCase) == 0)
+            {
+                if (s.MonitorHz == null) s.MonitorHz = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                string dev = line.Substring(6, eq - 6).Trim();
+                int hv;
+                if (dev.Length > 0 && int.TryParse(line.Substring(eq + 1).Trim(), out hv) && hv > 0)
+                    s.MonitorHz[dev] = Math.Max(MinHz, Math.Min(MaxHz, hv));
+                continue;
+            }
             string k = line.Substring(0, eq).Trim().ToLowerInvariant(), v = line.Substring(eq + 1).Trim();
             int n; int.TryParse(v, out n);
             switch (k)
@@ -212,6 +472,23 @@ class Settings
         return s;
     }
 
+    // Per-monitor overrides, one line each, written above the ordinary keys. Device names keep their
+    // backslashes verbatim; a monitor with no line here auto-detects its own refresh rate.
+    string MonHzLines()
+    {
+        if (MonitorHz == null || MonitorHz.Count == 0) return "";
+        var keys = new List<string>(MonitorHz.Keys);
+        keys.Sort(StringComparer.OrdinalIgnoreCase);
+        var sb = new StringBuilder();
+        sb.Append("\r\n; Per-monitor refresh rate overrides (one line per monitor; delete a line to auto-detect)\r\n");
+        for (int i = 0; i < keys.Count; i++)
+        {
+            int hz = MonitorHz[keys[i]];
+            if (hz > 0) sb.Append("MonHz." + keys[i] + "=" + hz + "\r\n");
+        }
+        return sb.ToString();
+    }
+
     public void Save(string path)
     {
         File.WriteAllText(path,
@@ -219,6 +496,7 @@ class Settings
             "; If you edit this file by hand, save it, then choose \"Reload settings\" from the tray icon.\r\n" +
             "; Works like high-refresh footage blended down to a lower frame rate: everything that moved\r\n" +
             "; during the last ShutterMs is smeared into one soft blur.\r\n" +
+            MonHzLines() +
             "\r\n; Master switch (1 = on, 0 = paused)\r\nEnabled=" + (Enabled ? 1 : 0) + "\r\n" +
             "; Your display refresh rate in Hz (the Settings window derives the timing below from it)\r\nRefreshHz=" + RefreshHz + "\r\n" +
             "\r\n; --- Cursor ---\r\n" +
@@ -264,6 +542,8 @@ class WindowTrail
     const int ULW_ALPHA = 2;
 
     Settings S;
+    Settings D;                     // settings of the monitor the dragged window started on (whole drag)
+    int nUse;                       // copies actually drawn this drag (<= wins.Length)
     IntPtr target = IntPtr.Zero;
     bool dragging;
     double lastActivity;
@@ -279,7 +559,11 @@ class WindowTrail
     public void Build(Settings s, string cls)
     {
         S = s;
-        int n = s.WindowCopies;
+        // Pre-allocate for the largest copy count any attached monitor asks for: a drag that starts on
+        // a 180 Hz screen must not have to build its windows mid-drag.
+        int n = s.MaxMonitorWindowCopies();
+        D = s;
+        nUse = Math.Max(1, Math.Min(s.WindowCopies, n));
         wins = new IntPtr[n]; x = new double[n]; y = new double[n]; alpha = new byte[n];
         for (int i = 0; i < n; i++)
             wins[i] = N.CreateWindowEx(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls, "", WS_POPUP,
@@ -312,6 +596,12 @@ class WindowTrail
         w = nw; h = nh;
         if (!Snapshot(fb)) return;
         target = hwnd; dragging = true; count = 0;
+        // Bind the monitor the drag started on: its shutter / copies / lead apply for the whole drag,
+        // even if the window is dragged onto a different screen.
+        D = S;
+        MonitorInfo? mi = Monitors.ForWindow(hwnd);
+        if (mi.HasValue) D = S.ForMonitor(mi.Value.Device);
+        nUse = Math.Max(1, Math.Min(D.WindowCopies, wins.Length));
         Push(now, fb.L, fb.T);
         for (int i = 0; i < wins.Length; i++)
         {
@@ -386,24 +676,26 @@ class WindowTrail
         if (count == 0 || hx[head] != fb.L || hy[head] != fb.T) lastActivity = now;
         Push(now, fb.L, fb.T);
 
-        byte copyA = Settings.PerCopyAlpha(S.WindowStrength, wins.Length);
+        byte copyA = Settings.PerCopyAlpha(D.WindowStrength, nUse);
         bool any = false;
-        for (int i = 0; i < wins.Length; i++)
+        for (int i = 0; i < nUse; i++)
         {
-            double delay = i * (double)S.WindowShutterMs / wins.Length - S.WindowLeadMs, tx, ty;
+            double delay = i * (double)D.WindowShutterMs / nUse - D.WindowLeadMs, tx, ty;
             Sample(now - delay, out tx, out ty);
             x[i] = tx; y[i] = ty;
         }
-        if (wins.Length > 1)
+        if (nUse > 1)
         {
-            double sx = x[0] - x[wins.Length - 1], sy = y[0] - y[wins.Length - 1];
-            double spanMs = S.WindowShutterMs * (wins.Length - 1.0) / wins.Length;
+            double sx = x[0] - x[nUse - 1], sy = y[0] - y[nUse - 1];
+            double spanMs = D.WindowShutterMs * (nUse - 1.0) / nUse;
             double speed = Math.Sqrt(sx * sx + sy * sy) / Math.Max(1, spanMs) * 1000 / Settings.DpiScale;
-            double fade = Settings.SpeedFade(speed, S.WindowMinSpeed);
+            double fade = Settings.SpeedFade(speed, D.WindowMinSpeed);
             copyA = fade <= 0 ? (byte)0 : (byte)Math.Max(1, Math.Round(copyA * fade));
         }
         for (int i = 0; i < wins.Length; i++)
         {
+            // Copies the current monitor does not use stay hidden instead of being destroyed.
+            if (i >= nUse) { Hide(i); continue; }
             double dx = x[i] - fb.L, dy = y[i] - fb.T, dist = Math.Sqrt(dx * dx + dy * dy);
             byte a = (off || dist < 1.0) ? (byte)0 : copyA;
             if (a > 0) any = true;
@@ -417,6 +709,16 @@ class WindowTrail
         }
         if (!dragging && !any && now - lastActivity > 150) { Release(); return false; }
         return true;
+    }
+
+    // Alpha 0 on one pre-allocated copy (never touched while it is already invisible: idle stays cheap).
+    void Hide(int i)
+    {
+        if (alpha[i] == 0) return;
+        var pt = new N.POINT { X = (int)Math.Round(x[i]), Y = (int)Math.Round(y[i]) };
+        var bf = new N.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = 0, Format = 1 };
+        N.UpdateLayeredWindowPos(wins[i], IntPtr.Zero, ref pt, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref bf, ULW_ALPHA);
+        alpha[i] = 0;
     }
 
     void Release()
@@ -449,16 +751,21 @@ static class Hist
         if (count == 0) return;
         if (t >= ht[head])
         {
-            // Look-ahead. Velocity is a least-squares fit over the last ~24 ms, which is robust to the
-            // uneven timing of position updates (a 2-point estimate jumps around and caused artifacts).
+            // Look-ahead. A quadratic least-squares fit over the last ~24 ms is robust to the uneven
+            // timing of position updates (a 2-point estimate jumps around and caused artifacts) and
+            // carries the curvature, so circular movement keeps its copies on the arc instead of
+            // letting a straight tangent line splay them outward.
             double ahead = Math.Min(t - ht[head], 20);
             if (ahead <= 0 || count < 3) return;
             double t0 = ht[head], sn = 0, st = 0, sx = 0, sy = 0, stt = 0, stx = 0, sty = 0;
+            double st3 = 0, st4 = 0, st2x = 0, st2y = 0;
             int j = head;
             for (int n = 0; n < count && n < 96; n++)
             {
                 double tt = ht[j] - t0; if (tt < -24) break;
-                sn++; st += tt; sx += hx[j]; sy += hy[j]; stt += tt * tt; stx += tt * hx[j]; sty += tt * hy[j];
+                double t2 = tt * tt;
+                sn++; st += tt; sx += hx[j]; sy += hy[j]; stt += t2; stx += tt * hx[j]; sty += tt * hy[j];
+                st3 += t2 * tt; st4 += t2 * t2; st2x += t2 * hx[j]; st2y += t2 * hy[j];
                 j = (j - 1 + len) % len;
             }
             double den = sn * stt - st * st;
@@ -466,6 +773,17 @@ static class Hist
             double vx = (sn * stx - st * sx) / den, vy = (sn * sty - st * sy) / den;
             double m2 = vx * vx + vy * vy;
             if (m2 < 1e-6) return;
+            // A quadratic through the same window carries the curvature: c1 is the velocity and c2 the
+            // second-order term at t0, so the prediction follows the bend instead of leaving tangentially.
+            double qdet = sn * (stt * st4 - st3 * st3) - st * (st * st4 - st3 * stt) + stt * (st * st3 - stt * stt);
+            double c1x = vx, c2x = 0, c1y = vy, c2y = 0;
+            if (sn >= 4 && Math.Abs(qdet) > 1e-9)
+            {
+                c1x = (sn * (stx * st4 - st3 * st2x) - sx * (st * st4 - st3 * stt) + stt * (st * st2x - stx * stt)) / qdet;
+                c2x = (sn * (stt * st2x - stx * st3) - st * (st * st2x - stx * stt) + sx * (st * st3 - stt * stt)) / qdet;
+                c1y = (sn * (sty * st4 - st3 * st2y) - sy * (st * st4 - st3 * stt) + stt * (st * st2y - sty * stt)) / qdet;
+                c2y = (sn * (stt * st2y - sty * st3) - st * (st * st2y - sty * stt) + sy * (st * st3 - stt * stt)) / qdet;
+            }
             // Only predict while the recent motion (last ~8 ms) agrees with the fit: when the pointer
             // stops, slows or changes direction, prediction fades out instead of overshooting.
             int k = head;
@@ -481,8 +799,8 @@ static class Hist
                 double qx = (hx[head] - hx[p]) / step, qy = (hy[head] - hy[p]) / step;
                 agree = Math.Min(agree, Math.Max(0, Math.Min(1, (qx * vx + qy * vy) / m2)));
             }
-            x += vx * ahead * agree;
-            y += vy * ahead * agree;
+            x += (c1x + c2x * ahead) * ahead * agree;
+            y += (c1y + c2y * ahead) * ahead * agree;
             return;
         }
         for (int n = 1; n < count; n++)
@@ -525,11 +843,15 @@ class Renderer
     public volatile bool Running = true, Paused = false, ReloadRequested = false;
     readonly string settingsPath;
     Settings S;
+    Settings A;                        // S with the timing of the monitor the pointer is on
+    IntPtr activeMon = IntPtr.Zero;    // the HMONITOR that A was resolved for
+    string activeDev;
     N.WndProc proc;
     IntPtr[] wins = new IntPtr[0];
     double[] px, py; byte[] curAlpha;
     int bmpW, bmpH, hotX, hotY;
     IntPtr lastCursor = IntPtr.Zero;
+    int lastCursorPx; // pointer size the layers were built at (the user's Windows cursor size x DPI)
 
     // pointer history (time ms, x, y)
     double[] ht = new double[4096], hx = new double[4096], hy = new double[4096];
@@ -537,10 +859,18 @@ class Renderer
 
     public Renderer(string settingsPath) { this.settingsPath = settingsPath; }
 
+    // The hidden windows' message proc: a display or session change invalidates monitors and rates,
+    // so ask the loop to reload from scratch. Everything else goes to Windows as before.
+    IntPtr WindowProc(IntPtr h, uint m, IntPtr w, IntPtr l)
+    {
+        if (m == 0x007E || m == 0x001A) ReloadRequested = true; // WM_DISPLAYCHANGE | WM_SETTINGCHANGE
+        return N.DefWindowProc(h, m, w, l);
+    }
+
     public void Run()
     {
         N.timeBeginPeriod(1);
-        proc = (h, m, w, l) => N.DefWindowProc(h, m, w, l);
+        proc = WindowProc;
         var wc = new N.WNDCLASSEX();
         wc.cbSize = Marshal.SizeOf(typeof(N.WNDCLASSEX));
         wc.lpfnWndProc = proc;
@@ -583,18 +913,21 @@ class Renderer
             Push(now, p.X, p.Y);
 
             if (S.PauseInFullscreen && now - lastFsCheck > 250) { fullscreen = IsFullscreenForeground(); lastFsCheck = now; }
-            bool off = Paused || !S.Enabled || (S.PauseInFullscreen && fullscreen);
-            bool cursorOff = off || !S.CursorBlur;
+            // Timing follows the monitor the pointer is on; the windows themselves never get rebuilt.
+            ResolveMonitor(p.X, p.Y);
+            Settings F = A;
+            bool off = Paused || !F.Enabled || (F.PauseInFullscreen && fullscreen);
+            bool cursorOff = off || !F.CursorBlur;
 
-            if (S.Mode == "cursor" && !cursorOff) RefreshCursorBitmap();
+            if (F.Mode == "cursor" && !cursorOff) RefreshCursorBitmap();
 
             // Frame blend: copies sit exactly where the pointer was during the last ShutterMs,
             // evenly spaced in time and equally faint, so together they read as one soft smear.
             bool anyVisible = false;
-            int nCopies = wins.Length;
+            int nCopies = Math.Min(F.Count, wins.Length);
             for (int i = 0; i < nCopies; i++)
             {
-                double delay = i * (double)S.ShutterMs / nCopies - S.LeadMs;
+                double delay = i * (double)F.ShutterMs / nCopies - F.LeadMs;
                 Sample(now - delay, out px[i], out py[i]);
             }
             // Strength = how solid the smear looks at any point. At any spot only the copies within
@@ -603,11 +936,11 @@ class Renderer
             if (nCopies > 1) { double sx = px[0] - px[nCopies - 1], sy = py[0] - py[nCopies - 1]; spread = Math.Sqrt(sx * sx + sy * sy); }
             double spacing = nCopies > 1 ? spread / (nCopies - 1) : 1;
             double overlap = spacing > 0.01 ? Math.Max(1, Math.Min(nCopies, bmpW * 0.6 / spacing)) : nCopies;
-            byte copyA = Settings.PerCopyAlpha(S.Strength, (int)Math.Round(overlap));
+            byte copyA = Settings.PerCopyAlpha(F.Strength, (int)Math.Round(overlap));
             // Slow movement stays sharp: fade the smear in only above MinSpeed.
-            double spanMs = nCopies > 1 ? S.ShutterMs * (nCopies - 1.0) / nCopies : 1;
+            double spanMs = nCopies > 1 ? F.ShutterMs * (nCopies - 1.0) / nCopies : 1;
             double speed = spread / Math.Max(1, spanMs) * 1000 / Settings.DpiScale;
-            double fade = Settings.SpeedFade(speed, S.MinSpeed);
+            double fade = Settings.SpeedFade(speed, F.MinSpeed);
             copyA = fade <= 0 ? (byte)0 : (byte)Math.Max(1, Math.Round(copyA * fade));
 
             for (int i = 0; i < nCopies; i++)
@@ -621,6 +954,8 @@ class Renderer
                 var bf = new N.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = a, Format = 1 };
                 N.UpdateLayeredWindowPos(wins[i], IntPtr.Zero, ref pt, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref bf, ULW_ALPHA);
             }
+            // Spares belong to other monitors (max count was pre-allocated): just keep them invisible.
+            for (int i = nCopies; i < wins.Length; i++) Hide(i);
 
             // Idle: nothing drawn and pointer still -> sleep instead of running every frame.
             if (wt.Update(now, dt, off)) anyVisible = true;
@@ -654,7 +989,10 @@ class Renderer
         }
         bmpW = bmp.Width; bmpH = bmp.Height;
 
-        int n = S.Count;
+        // One window per copy of the BUSIEST attached monitor - computed through ForMonitor(), so a
+        // manual-mode file's hand-tuned Count is honoured too - so switching screens only changes how
+        // many are drawn, never the window set.
+        int n = S.MaxMonitorCount();
         wins = new IntPtr[n]; px = new double[n]; py = new double[n]; curAlpha = new byte[n];
         N.POINT p; N.GetCursorPos(out p);
         for (int i = 0; i < n; i++)
@@ -666,7 +1004,35 @@ class Renderer
         SetContent(bmp, 0);
         foreach (var w in wins) N.ShowWindow(w, 4); // SW_SHOWNOACTIVATE (alpha 0 = invisible)
         bmp.Dispose();
+        // Start on the display under the pointer so the very first frame already has its timing.
+        activeMon = IntPtr.Zero; activeDev = null; A = S;
+        ResolveMonitor(p.X, p.Y);
         wt.Build(S, "MotionBlurCursorDot");
+    }
+
+    // Which monitor is the pointer on? One cheap handle compare per frame; the enumeration and the
+    // ForMonitor clone happen only when the pointer crosses onto a different display.
+    void ResolveMonitor(int x, int y)
+    {
+        IntPtr hm = N.MonitorFromPoint(new N.POINT { X = x, Y = y }, 2); // MONITOR_DEFAULTTONEAREST
+        if (hm == activeMon && A != null) return;
+        activeMon = hm;
+        string dev = null;
+        MonitorInfo? mi = Monitors.At(x, y);
+        if (mi.HasValue) dev = mi.Value.Device;
+        if (dev == activeDev && A != null) return;
+        activeDev = dev;
+        A = dev == null ? S : S.ForMonitor(dev);
+    }
+
+    // Alpha 0 on a spare copy (skipped entirely while it is already invisible: idle stays cheap).
+    void Hide(int i)
+    {
+        if (curAlpha[i] == 0) return;
+        curAlpha[i] = 0;
+        var pt = new N.POINT { X = (int)Math.Round(px[i]) - hotX, Y = (int)Math.Round(py[i]) - hotY };
+        var bf = new N.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = 0, Format = 1 };
+        N.UpdateLayeredWindowPos(wins[i], IntPtr.Zero, ref pt, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref bf, ULW_ALPHA);
     }
 
     void SetContent(Bitmap bmp, byte alpha)
@@ -686,6 +1052,33 @@ class Renderer
         bmpW = bmp.Width; bmpH = bmp.Height;
     }
 
+    // The pointer size chosen in Windows (Settings > Accessibility > Mouse pointer and touch, or the
+    // older Mouse Properties dialog), in pixels at 100% scaling. Absent means the Windows default 32.
+    static int CursorBasePx()
+    {
+        try
+        {
+            object o = Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Control Panel\Cursors", "CursorBaseSize", null);
+            if (o != null)
+            {
+                int v = Convert.ToInt32(o);
+                if (v >= 16 && v <= 512) return v;
+            }
+        }
+        catch { }
+        return 32;
+    }
+
+    // Physical pixels the pointer is actually drawn at on the monitor under (x, y).
+    static int DrawnCursorPx(int x, int y)
+    {
+        double px = CursorBasePx() * (Monitors.DpiAt(x, y) / 96.0);
+        return (int)Math.Max(8, Math.Min(512, Math.Round(px)));
+    }
+
+    // GetCursorInfo hands back the UNSCALED source icon, but Windows draws the pointer at the user's
+    // cursor size, so copies are resized to match - otherwise the smear sits too small behind a big pointer.
     Bitmap CursorBitmap(out int hx, out int hy)
     {
         var ci = new N.CURSORINFO { cbSize = Marshal.SizeOf(typeof(N.CURSORINFO)) };
@@ -700,15 +1093,38 @@ class Renderer
             if (ii.hbmMask != IntPtr.Zero) N.DeleteObject(ii.hbmMask);
             if (ii.hbmColor != IntPtr.Zero) N.DeleteObject(ii.hbmColor);
         }
-        try { using (var ico = Icon.FromHandle(ci.hCursor)) return ico.ToBitmap(); }
+        Bitmap raw;
+        try { using (var ico = Icon.FromHandle(ci.hCursor)) raw = new Bitmap(ico.ToBitmap()); }
         catch { return new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb); }
+
+        int want = DrawnCursorPx(ci.pt.X, ci.pt.Y);
+        lastCursorPx = want;
+        if (want <= 0 || Math.Abs(raw.Width - want) < 2) return raw; // already matching
+
+        int w = want, hgt = Math.Max(1, (int)Math.Round(raw.Height * (double)want / raw.Width));
+        var scaled = new Bitmap(w, hgt, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var gs = Graphics.FromImage(scaled))
+        {
+            gs.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            gs.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            gs.Clear(Color.Transparent);
+            gs.DrawImage(raw, new Rectangle(0, 0, w, hgt));
+        }
+        // The hotspot is part of the image, so it scales with it.
+        hx = (int)Math.Round(hx * (double)w / raw.Width);
+        hy = (int)Math.Round(hy * (double)hgt / raw.Height);
+        raw.Dispose();
+        return scaled;
     }
 
     void RefreshCursorBitmap()
     {
         var ci = new N.CURSORINFO { cbSize = Marshal.SizeOf(typeof(N.CURSORINFO)) };
         N.GetCursorInfo(ref ci);
-        if (ci.hCursor == lastCursor || ci.hCursor == IntPtr.Zero) return;
+        if (ci.hCursor == IntPtr.Zero) return;
+        // Rebuild when the cursor image changes AND when the user changes their cursor size in Windows.
+        int want = DrawnCursorPx(ci.pt.X, ci.pt.Y);
+        if (ci.hCursor == lastCursor && want == lastCursorPx) return;
         using (var bmp = CursorBitmap(out hotX, out hotY)) SetContent(bmp, 0);
     }
 
